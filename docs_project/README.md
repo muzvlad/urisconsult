@@ -9,29 +9,27 @@
 ```
 urisconsult/
 ├── shared/
-│   └── __init__.py             # Схема БД (единый источник истины)
-├── bot/                        # Telegram-бот + API-сервер
-│   ├── bot.py                  # Точка входа, запуск polling и API на :56755
-│   ├── api_server.py           # Flask API для UI (22 маршрута)
+│   └── __init__.py             # Схема БД v8 (единый источник истины)
+├── bot/                        # Telegram-бот + Flask API
+│   ├── bot.py                  # Точка входа, polling и API на :56755
+│   ├── api_server.py           # HTTP API для UI (29 маршрутов)
 │   ├── utils.py                # Общие утилиты и валидаторы
 │   ├── log_context.py          # Contextvars для worker_id/user_id
 │   ├── middleware.py           # Rate limiting (5 сообщений / 10 секунд)
 │   ├── seed_test_data.py       # Генерация тестовых анкет
 │   ├── backup_db.py            # Бэкап БД
-│   ├── .env                    # BOT_TOKEN, NETWORK_SERVER, API_SERVER, API_TOKEN
 │   ├── config/
-│   │   ├── __init__.py         # Пути, .env, ensure_dirs
-│   │   └── documents.py        # Типы документов и потоки по категориям
+│   │   ├── __init__.py         # Пути, .env, API_PORT, ADMIN_*, ensure_dirs
+│   │   └── documents.py        # Типы документов, потоки и HR-типы
 │   ├── handlers/
 │   │   ├── commands.py         # /start, /cancel, обработка отклонений
 │   │   ├── registration.py     # FSM регистрации
 │   │   ├── documents.py        # Загрузка/пропуск документов
 │   │   └── confirmation.py     # Подтверждение и редактирование
 │   ├── keyboards/
-│   │   ├── reply_kb.py
-│   │   └── inline_kb.py
 │   ├── services/
-│   │   ├── db.py               # SQLite (WAL, миграции, схема v6)
+│   │   ├── db.py               # SQLite (WAL, миграции, схема v8)
+│   │   ├── auth.py             # PBKDF2, токены и TTL сессий UI
 │   │   ├── db_saver.py         # Сохранение анкеты
 │   │   ├── file_saver.py       # Сохранение файлов и валидация
 │   │   └── fsm_storage.py      # SQLiteStorage для FSM
@@ -39,29 +37,28 @@ urisconsult/
 │       ├── users.db            # БД (локальный fallback)
 │       └── docs/{worker_id}/   # Документы сотрудников
 ├── UI/                         # Десктопное приложение (Tkinter)
-│   ├── db_viewer.py            # Точка входа (splash, retry)
-│   ├── run.bat                 # Запуск с автоустановкой зависимостей
-│   ├── build_exe.bat           # Сборка EXE
-│   ├── build_exe.py            # PyInstaller
-│   ├── requirements.txt        # Pillow, reportlab, pymupdf
+│   ├── db_viewer.py            # Точка входа: splash, вход, запуск
+│   ├── build_exe.py            # Сборка PyInstaller
 │   ├── src/
-│   │   ├── main.py             # GUI
+│   │   ├── main.py             # Главное окно и карточка сотрудника
 │   │   ├── api_client.py       # HTTP-клиент API (stdlib urllib)
-│   │   ├── models.py           # Worker и др.
-│   │   ├── services.py         # Документы, Telegram, PDF
+│   │   ├── auth_session.py     # Локальное хранение сессии UI
+│   │   ├── permissions.py      # Роли и гейтинг кнопок
+│   │   ├── models.py           # Worker, WorkerDocument, WorkerMeeting
+│   │   ├── services.py         # Документы, Telegram, PDF/Excel
 │   │   ├── widgets.py          # Список, фото, документы, колокольчик
-│   │   ├── dialogs.py          # Диалоги
-│   │   ├── config.py           # API_SERVER, пути, HR-статусы, даты
-│   │   └── logging_config.py   # Логирование и diagnostic_log
-│   └── tests/                  # 36 тестов
+│   │   ├── dialogs.py          # Вход, пользователи, встречи, заметки, скрепка
+│   │   ├── config.py           # API_SERVER, HR-статусы, форматирование дат
+│   │   └── logging_config.py   # Логирование
+│   └── tests/                  # 65 тестов
 ├── docs_project/
 │   ├── README.md               # Этот файл
 │   ├── BOT.md                  # Документация бота и API
 │   ├── UI.md                   # Документация UI
 │   ├── CHANGELOG.md            # История версий
-│   ├── specs/                  # Активные спеки (реализация) — нумерация продолжает архив (044+)
-│   ├── specs/archives/         # Заархивированные спеки (001–043)
-│   └── tests/                  # 219 тестов (bot/tests + docs_project/tests)
+│   ├── specs/                  # Активные спеки
+│   ├── specs/archives/         # Заархивированные спеки (001–062)
+│   └── tests/                  # 229 тестов (bot/tests + docs_project/tests)
 ├── pyproject.toml
 └── .gitignore
 ```
@@ -99,6 +96,7 @@ Tkinter-клиент для поиска, просмотра и обработк
 
 **Возможности:**
 
+- Вход по логину/паролю, роли `specialist` / `manager` / `admin`
 - Поиск и фильтр по периоду (день, неделя, месяц, прошлый месяц, год, произвольный)
 - Список анкет с бейджами статуса бота и HR-статуса
 - Просмотр карточки, фото и документов
@@ -108,7 +106,8 @@ Tkinter-клиент для поиска, просмотра и обработк
 - Комментарии по сотруднику
 - HR-статус с датой приёма/увольнения
 - Архив и возврат из архива
-- Экспорт карточки в PDF
+- HR-вложения в карточке: трудовой договор и уведомление
+- Экспорт карточки в PDF и списка в Excel
 - Колокольчик новых анкет (обновление раз в 15 секунд)
 
 **Запуск:**
@@ -175,7 +174,7 @@ build_exe.bat
 
 ### Таблицы БД
 
-Определены в `shared/__init__.py` (единый источник истины):
+Определены в `shared/__init__.py` (единый источник истины, v8):
 
 | Таблица | Описание |
 |---|---|
@@ -183,6 +182,8 @@ build_exe.bat
 | `worker_documents` | Файлы документов; несколько файлов на один `doc_type` разрешено |
 | `worker_meetings` | Встречи и отметки об уведомлениях |
 | `worker_notes` | Комментарии сотрудника |
+| `ui_users` | Пользователи UI (логин, PBKDF2-хеш, роль) |
+| `ui_sessions` | Сессии UI (хеш токена, роль, TTL 24 ч) |
 
 ### Статусы
 
@@ -195,73 +196,73 @@ build_exe.bat
 ## API-сервер
 
 Запускается в `bot/bot.py` на порту `56755` (`threaded=True`, порт задаётся
-переменной `API_PORT`). UI обращается к нему по HTTP; прямого доступа к
-SQLite у UI нет.
+`API_PORT`). UI обращается к нему по HTTP; прямого доступа к SQLite у UI нет.
 
-⚠️ **Безопасность API:** авторизация опциональна. Если в `bot/.env` задан
-`API_TOKEN`, все маршруты требуют заголовок `X-API-Token` (без него — 401).
-Если токен не задан, API работает без аутентификации — не открывайте порт
-`56755` во внешнюю сеть и не передавайте `API_SERVER` посторонним лицам.
+### Безопасность и доступ
 
-Собранный UI-EXE получает токен при сборке: `UI/build_exe.py` берёт его из
-`UI_BUILD_API_TOKEN`/`API_TOKEN` или из `bot/.env` и вшивает в бандл
-(спека 061). Сотрудникам кадров настраивать ничего не нужно. Переопределить
-токен на конкретной машине можно `.env` рядом с EXE или переменной окружения
-`API_TOKEN` — они имеют приоритет над вшитым.
+- `X-API-Token` — опциональный bootstrap-токен приложения. Если `API_TOKEN`
+  задан в `bot/.env`, он обязателен для всех маршрутов, кроме отсутствующих.
+  Собранный EXE получает токен при сборке (`UI/build_exe.py`); на машине его
+  можно переопределить `.env` рядом с EXE или переменной окружения `API_TOKEN`.
+- `X-Session-Token` — пользовательская сессия UI (TTL 24 часа, токен хранится
+  хешем в SQLite). Без живой сессии мутирующие и читающие API-маршруты дают 401.
+- Роли: `specialist` — чтение/скачивание/экспорт; `manager` — мутации карточек,
+  документов, встреч, заметок; `admin` — дополнительно пользователи UI.
+- Админ задаётся `ADMIN_LOGIN`/`ADMIN_PASSWORD` в `bot/.env`, в БД не хранится.
+- Дополнительно: проверка `worker_id`/`filename` по regexp, лимит тела запроса
+  20 МБ, проверка magic bytes для загружаемых файлов.
 
-Дополнительно проверяются: идентификатор анкеты и имя файла в URL (запрещен
-выход за пределы папки документов), размер запроса (20 МБ) и тип файла
-(по сигнатуре, а не по расширению).
+### Основные маршруты
 
-Основные группы маршрутов:
-
+- `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me` — сессии
+- `GET/POST /api/users`, `DELETE /api/users/<login>` — пользователи (admin)
 - `GET /api/workers`, `GET /api/workers/<id>` — список и карточка
 - `PUT /api/workers/<id>`, `DELETE /api/workers/<id>` — изменение и удаление
 - `PUT /accept`, `/reject`, `/resubmit` — обработка анкеты
 - `POST /archive`, `/unarchive` — архив
 - `PUT /legal-entity`, `/hr-status`, `/documents-signed` — служебные поля
-- `GET/POST /documents` — список и загрузка файлов
+- `GET/POST /documents`, `DELETE /documents/<filename>` — файлы и HR-вложения
 - `GET /docs/<worker_id>/<filename>` — выдача файла
 - `GET /api/pending/count` — счётчик новых
 - `GET/POST /meetings`, `GET/POST/PUT/DELETE /notes` — встречи и комментарии
 
-## Решения, оставленные как есть (намеренно)
+## Решения, оставленные как есть
 
 | Что | Решение | Почему |
 |---|---|---|
-| **Авторизация API** | Опциональная: `API_TOKEN` в `.env` → заголовок `X-API-Token`; без токена API открыт | API рассчитан на работу внутри доверенной локальной сети. Токен включается одной строкой в `bot/.env`, а UI-EXE получает его при сборке (спека 061). Не открывайте порт `56755` во внешнюю сеть. |
-| **Очистка консоли** | `AutoClearConsoleHandler` очищает консоль каждые 20 сообщений (`bot/bot.py:44`) | Косметика для запуска в терминале. Файловый лог `bot/logs/bot.log` не затрагивается и хранит полную историю. |
-| **Жёсткий IP сервера** | `http://144.76.70.246:56755` — fallback в `UI/src/config.py` | Используется только если `API_SERVER` не задан через env var и `.env`. Может быть переопределён любым из этих двух способов. |
+| **Bootstrap-токен API** | `API_TOKEN` опционален: если задан — проверяется `X-API-Token` | Закрывает порт простым секретом без отдельной PKI. Токен вшивается в EXE при сборке. |
+| **Сессии UI в SQLite** | `X-Session-Token`, TTL 24 ч, хеш токена в БД | Сессия переживает рестарт бота и не требует внешнего хранилища. |
+| **Админ из env** | `ADMIN_LOGIN`/`ADMIN_PASSWORD` только в `.env` | Админ не зависит от БД и не может быть случайно удалён через UI. |
+| **Очистка консоли** | `AutoClearConsoleHandler` в `bot/bot.py` | Косметика для терминала; `bot/logs/bot.log` хранит полную историю. |
 
 ## Версионирование схемы БД
 
 БД использует `PRAGMA user_version`. Миграции выполняются один раз при старте.
 
-Текущая версия: **7**.
+Текущая версия: **8**.
 
 | Версия | Изменение |
 |---|---|
 | 0 | Старая схема с документами в `workers` |
 | 1 | Нормализованная `worker_documents` |
 | 2 | Статусы и причины отклонения |
-| 3 | Добавлен `updated_at` |
+| 3 | `updated_at` |
 | 4 | Снят `UNIQUE(worker_id, doc_type)` — несколько файлов на документ |
 | 5 | Заполнены пустые `created_at`/`updated_at` |
 | 6 | Заказчик, юр. лицо, HR-статус, архив, встречи, комментарии |
-| 7 | Добавлен `documents_signed` |
+| 7 | `documents_signed` |
+| 8 | `ui_users`, `ui_sessions` |
 
 ## Тесты
 
-Все тесты запускаются из корня проекта:
-
 ```bash
-# Все тесты (255)
+# Все тесты (294)
 python -m pytest -q
 
-# Только бот и API (219)
+# Бот + API (229)
 python -m pytest docs_project/tests bot/tests -q
 
-# Только UI (36)
+# UI (65)
 python -m pytest UI/tests -q
 ```
 
@@ -269,23 +270,22 @@ python -m pytest UI/tests -q
 
 Файл `bot/.env`:
 
-```
+```env
 BOT_TOKEN=ваш_токен_бота
 NETWORK_SERVER=
 API_SERVER=http://127.0.0.1:56755
 API_TOKEN=
 API_PORT=56755
+ADMIN_LOGIN=
+ADMIN_PASSWORD=
 ```
 
 - `BOT_TOKEN` — токен Telegram-бота
-- `NETWORK_SERVER` — путь к сетевой папке; если пуст или недоступен,
-  используется `bot/Users/` (в лог пишется предупреждение)
+- `NETWORK_SERVER` — путь к сетевой папке; если пуст или недоступен, используется `bot/Users/`
 - `API_SERVER` — адрес API для UI; также читается из переменной окружения
-- `API_TOKEN` — токен доступа к API; UI отправляет его в `X-API-Token`.
-  Пусто — API без авторизации. Тот же токен сборщик EXE вшивает в бандл
-  (`UI_BUILD_API_TOKEN`/`API_TOKEN`/`bot/.env` — спека 061)
-- `API_PORT` — порт API-сервера, по умолчанию `56755`
-  Приоритет: переменная окружения → `bot/.env` → `http://144.76.70.246:56755`
+- `API_TOKEN` — опциональный bootstrap-токен, заголовок `X-API-Token`
+- `API_PORT` — порт API, по умолчанию `56755`
+- `ADMIN_LOGIN` / `ADMIN_PASSWORD` — админ UI
 
 ## Тестовые данные
 

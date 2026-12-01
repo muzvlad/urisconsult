@@ -112,36 +112,55 @@ Email больше не запрашивается. Колонка `workers.emai
 `bot/api_server.py` — Flask-приложение, запускается из `bot/bot.py` на порту
 `56755` (`threaded=True`).
 
-| Метод | Маршрут | Назначение |
-|---|---|---|
-| GET | `/api/workers` | Список с фильтрами `status`, `search`, `archived`, `date_from`, `date_to` |
-| GET | `/api/workers/<id>` | Карточка |
-| PUT | `/api/workers/<id>` | Обновление полей |
-| DELETE | `/api/workers/<id>` | Удаление записи и файлов |
-| PUT | `/api/workers/<id>/accept` | Принять |
-| PUT | `/api/workers/<id>/reject` | Отклонить с причинами |
-| PUT | `/api/workers/<id>/resubmit` | Вернуть в pending |
-| POST | `/api/workers/<id>/archive` | В архив |
-| POST | `/api/workers/<id>/unarchive` | Из архива |
-| PUT | `/api/workers/<id>/legal-entity` | Сохранить юр. лицо |
-| PUT | `/api/workers/<id>/hr-status` | Сохранить HR-статус |
-| GET | `/api/pending/count` | Количество новых |
-| GET | `/api/workers/<id>/documents` | Список документов |
-| POST | `/api/workers/<id>/documents` | Загрузка/замена документа |
-| GET | `/docs/<worker_id>/<filename>` | Выдача файла |
-| GET | `/api/workers/<id>/meetings` | Встречи |
-| POST | `/api/workers/<id>/meetings` | Добавить встречу |
-| GET | `/api/workers/<id>/notes` | Комментарии |
-| POST | `/api/workers/<id>/notes` | Добавить комментарий |
-| PUT | `/api/workers/<id>/notes/<note_id>` | Изменить комментарий |
-| DELETE | `/api/workers/<id>/notes/<note_id>` | Удалить комментарий |
+### Аутентификация и роли
+
+- `X-API-Token` — опциональный bootstrap-токен приложения (`API_TOKEN` в `.env`).
+  Если он задан, проверяется до пользовательской сессии.
+- `X-Session-Token` — сессия UI, выдаётся `POST /api/auth/login`. Токен хранится
+  хешем в SQLite, TTL 24 часа. Старые сессии того же логина при входе удаляются.
+- Роли: `specialist` — чтение/скачивание/экспорт; `manager` — мутации; `admin` —
+  пользователи. Политика задаётся централизованно в `before_request`.
+- Админ задаётся `ADMIN_LOGIN`/`ADMIN_PASSWORD` в `.env`, в БД не хранится.
+
+| Метод | Маршрут | Роль | Назначение |
+|---|---|:---:|---|
+| POST | `/api/auth/login` | — | Вход, выдача сессии |
+| POST | `/api/auth/logout` | любая | Завершить сессию |
+| GET | `/api/auth/me` | любая | Проверить сессию |
+| GET | `/api/users` | admin | Список пользователей |
+| POST | `/api/users` | admin | Создать пользователя |
+| DELETE | `/api/users/<login>` | admin | Удалить пользователя |
+| GET | `/api/workers` | любая | Список с фильтрами `status`, `search`, `archived`, `date_from`, `date_to` |
+| GET | `/api/workers/<id>` | любая | Карточка |
+| PUT | `/api/workers/<id>` | manager | Обновление полей |
+| DELETE | `/api/workers/<id>` | manager | Удаление записи и файлов |
+| PUT | `/api/workers/<id>/accept` | manager | Принять |
+| PUT | `/api/workers/<id>/reject` | manager | Отклонить с причинами |
+| PUT | `/api/workers/<id>/resubmit` | manager | Вернуть в pending |
+| POST | `/api/workers/<id>/archive` | manager | В архив |
+| POST | `/api/workers/<id>/unarchive` | manager | Из архива |
+| PUT | `/api/workers/<id>/legal-entity` | manager | Сохранить юр. лицо |
+| PUT | `/api/workers/<id>/hr-status` | manager | Сохранить HR-статус |
+| PUT | `/api/workers/<id>/documents-signed` | manager | Отметка «документы подписаны» |
+| GET | `/api/pending/count` | любая | Количество новых |
+| GET | `/api/workers/<id>/documents` | любая | Список документов |
+| POST | `/api/workers/<id>/documents` | manager | Загрузка/замена документа |
+| DELETE | `/api/workers/<id>/documents/<filename>` | manager | Удалить HR-вложение |
+| GET | `/docs/<worker_id>/<filename>` | любая | Выдача файла |
+| GET | `/api/workers/<id>/meetings` | любая | Встречи |
+| POST | `/api/workers/<id>/meetings` | manager | Добавить встречу |
+| GET | `/api/workers/<id>/notes` | любая | Комментарии |
+| POST | `/api/workers/<id>/notes` | manager | Добавить комментарий |
+| PUT | `/api/workers/<id>/notes/<note_id>` | manager | Изменить комментарий |
+| DELETE | `/api/workers/<id>/notes/<note_id>` | manager | Удалить комментарий |
 
 Ограничения:
 
 - `archived` принимает `0`, `1`, `all`
 - `date_from` и `date_to` — ISO-даты
 - HR-статус проверяется по списку; для `employed` и `fired` обязательна дата
-- API не имеет авторизации и слушает все интерфейсы; не публикуйте порт наружу
+- `worker_id`, `filename`, `login` проверяются regexp до операций с ФС
+- тело запроса ограничено 20 МБ + 1 МБ; тип файла проверяется по magic bytes
 
 ## Хранение данных
 
@@ -168,11 +187,12 @@ Email больше не запрашивается. Колонка `workers.emai
 | Колонка | Описание |
 |---|---|
 | worker_id | FK → workers.id |
-| doc_type | Ключ из `DOC_FLOWS` |
+| doc_type | Ключ из `DOC_FLOWS` или HR-тип (`ui_labor_contract`, `ui_notification`) |
 | filename | Имя файла в папке сотрудника |
 | created_at | Дата загрузки |
 
 `UNIQUE(worker_id, doc_type)` снят: у одного типа может быть несколько файлов.
+HR-типы не входят в `DOC_FLOWS` — бот их не запрашивает.
 
 Таблица `worker_meetings`:
 
@@ -193,20 +213,39 @@ Email больше не запрашивается. Колонка `workers.emai
 | text | Текст комментария |
 | created_at, updated_at | Даты |
 
+Таблица `ui_users`:
+
+| Колонка | Описание |
+|---|---|
+| login | Логин, PK |
+| password_hash | PBKDF2-HMAC-SHA256 |
+| role | `specialist` или `manager` |
+| created_at | Дата создания |
+
+Таблица `ui_sessions`:
+
+| Колонка | Описание |
+|---|---|
+| token_hash | SHA-256 токена, PK |
+| login | Владелец сессии |
+| role | Роль на момент входа |
+| created_at, expires_at | Даты создания и истечения (24 ч) |
+
 ### Версионирование схемы
 
-Используется `PRAGMA user_version`. Текущая версия: **7**.
+Используется `PRAGMA user_version`. Текущая версия: **8**.
 
 | Версия | Изменение |
 |---|---|
-| 0 | Документы хранились в `workers` |
+| 0 | Старая схема с документами в `workers` |
 | 1 | Нормализованная `worker_documents` |
 | 2 | `status`, `rejection_reasons`, `notified_at` |
 | 3 | `updated_at` |
 | 4 | Снят `UNIQUE(worker_id, doc_type)` |
 | 5 | Заполнены пустые даты создания и изменения |
-| 6 | Заказчик, юр. лицо, HR-статус, архив, уведомления встреч, комментарии |
-| 7 | Добавлен `documents_signed` |
+| 6 | Заказчик, юр. лицо, HR-статус, архив, встречи, комментарии |
+| 7 | `documents_signed` |
+| 8 | `ui_users`, `ui_sessions` для ролей и сессий UI |
 
 ### Файлы документов
 
@@ -269,21 +308,23 @@ Email больше не запрашивается. Колонка `workers.emai
 
 Файл `bot/.env`:
 
-```
+```env
 BOT_TOKEN=ваш_токен_бота
 NETWORK_SERVER=
 API_SERVER=http://127.0.0.1:56755
 API_TOKEN=
 API_PORT=56755
+ADMIN_LOGIN=
+ADMIN_PASSWORD=
 ```
 
 - `NETWORK_SERVER` — путь к сетевой папке; если пуст или недоступен,
   используется `bot/Users/` (пишется предупреждение в лог)
-- `API_SERVER` — адрес API для UI; также можно задать переменной окружения
-- `API_TOKEN` — токен доступа к API; UI отправляет его в `X-API-Token`.
-  Пусто — API без авторизации. Этот же токен сборщик UI-EXE вшивает в бандл
-  при сборке (`UI/build_exe.py`, спека 061)
+- `API_SERVER` — адрес API для UI; также читается из переменной окружения
+- `API_TOKEN` — опциональный bootstrap-токен; UI отправляет его в `X-API-Token`.
+  Тот же токен сборщик UI-EXE может вшить в бандл (`UI/build_exe.py`, спека 061)
 - `API_PORT` — порт API-сервера, по умолчанию `56755`
+- `ADMIN_LOGIN` / `ADMIN_PASSWORD` — админ UI; в БД не хранится
 
 ## Тесты
 
@@ -291,7 +332,6 @@ API_PORT=56755
 python -m pytest docs_project/tests bot/tests -q
 ```
 
-219 тестов: конфигурация документов, БД и миграции, обработчики, API,
-многофайловые документы, уведомления о встречах, комментарии, архив,
-безопасность API (обход путей, токен, тип и размер файла) и целостность
-данных анкеты.
+229 тестов: конфигурация документов, БД и миграции, обработчики, API, роли и
+сессии, многофайловые документы, встречи, комментарии, архив, безопасность API
+и целостность данных анкеты.
