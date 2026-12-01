@@ -92,7 +92,7 @@ def _destroy_splash(splash):
 
 
 def _try_run(root, splash=None):
-    """Попытка запустить приложение."""
+    """Попытка запустить приложение: вход → главное окно."""
     _log("Импорт src.main...")
     # Обновляем splash пока идёт импорт (долго в EXE)
     if splash:
@@ -101,13 +101,17 @@ def _try_run(root, splash=None):
         except Exception:
             pass
     from src.main import main as new_main
-    _log("Импорт завершён, запуск main()...")
-    if splash:
-        try:
-            splash.update()
-        except Exception:
-            pass
-    new_main(root=root, splash=splash)
+    from src.api_client import get_db_service
+    from src.auth_session import restore_session
+    _log("Импорт завершён, аутентификация...")
+    try:
+        api = get_db_service()
+        user = restore_session(api, parent=root)
+    except RuntimeError:
+        _log("Вход отменён пользователем")
+        return True
+    _log(f"Пользователь {user.get('login')}, роль {user.get('role')}")
+    new_main(root=root, splash=splash, user=user, api=api)
     _log("main() завершён")
     return True
 

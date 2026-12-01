@@ -15,11 +15,9 @@ JPEG_BYTES = b'\xff\xd8\xff\xe0\x00\x10JFIF\x00'
 
 
 @pytest.fixture
-def client(feature_db, worker_factory):
-    from api_server import app
-
+def client(feature_db, worker_factory, api_client):
     asyncio.run(feature_db.save_worker(worker_factory()))
-    return app.test_client()
+    return api_client
 
 
 class TestWorkersApi:

@@ -5,8 +5,24 @@
 При добавлении нового типа документа править ТОЛЬКО этот файл.
 """
 
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, List, Optional
+
+# HR-типы объявлены в shared — единый источник для бота, API и UI.
+# Файл читается и через importlib из UI, поэтому путь к корню добавляем явно.
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+try:
+    from shared import HR_DOC_TYPES
+except ImportError:  # Сборка EXE без исходников проекта
+    HR_DOC_TYPES = {
+        'ui_labor_contract': 'Трудовой договор',
+        'ui_notification': 'Уведомление',
+    }
 
 
 @dataclass(frozen=True)
@@ -175,12 +191,23 @@ DOC_PREFIXES: Dict[str, str] = {
     for doc in docs
 }
 
+# HR-вложения: только UI, в DOC_FLOWS не входят — бот их не запрашивает.
+HR_DOC_TYPES: Dict[str, str] = {
+    'ui_labor_contract': 'Трудовой договор',
+    'ui_notification': 'Уведомление',
+}
+DOC_PREFIXES.update({
+    'ui_labor_contract': 'ui_contract',
+    'ui_notification': 'ui_notice',
+})
+
 # {doc_key: label} — для отображения / БД маппинга
 DOC_LABELS: Dict[str, str] = {
     doc.key: doc.label
     for docs in DOC_FLOWS.values()
     for doc in docs
 }
+DOC_LABELS.update(HR_DOC_TYPES)
 
 # Русские названия ВСЕХ полей (для уведомлений)
 FIELD_LABELS: Dict[str, str] = {

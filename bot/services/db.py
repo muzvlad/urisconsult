@@ -22,14 +22,13 @@ from config import DB_PATH, USERS_DIR
 from config.documents import DOC_FLOWS, DOC_PREFIXES
 from shared import (
     WORKER_SCHEMA, WORKER_DOCUMENTS_SCHEMA, WORKER_MEETINGS_SCHEMA,
-    WORKER_NOTES_SCHEMA, now_msk,
+    WORKER_NOTES_SCHEMA, UI_USERS_SCHEMA, UI_SESSIONS_SCHEMA, now_msk,
 )
 
 logger = logging.getLogger(__name__)
 
 # ─── Текущая версия схемы ──────────────────────────────────────────
-# ─── Текущая версия схемы ──────────────────────────────────────────
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 # HR-статусы: внутренний кадровый процесс, клиент их не видит и не меняет.
 # notify (Уведомить) и mvd_check (На проверке МВД) ставятся только из UI.
@@ -174,6 +173,17 @@ async def _run_migrations(db: aiosqlite.Connection, from_version: int):
         await _migrate_v5_to_v6(db)
     if from_version < 7:
         await _migrate_v6_to_v7(db)
+    if from_version < 8:
+        await _migrate_v7_to_v8(db)
+
+
+# ─── Миграция v7 → v8: пользователи и сессии UI ─────────────────────
+
+async def _migrate_v7_to_v8(db: aiosqlite.Connection):
+    """Создать таблицы пользователей и сессий (только через API)."""
+    await db.execute(UI_USERS_SCHEMA)
+    await db.execute(UI_SESSIONS_SCHEMA)
+    await db.execute("CREATE INDEX IF NOT EXISTS idx_ui_sessions_login ON ui_sessions(login)")
 
 
 # ─── Миграция v0 → v1: старая схема с колонками документов ──────────
@@ -1185,3 +1195,99 @@ async def fetch_one(sql: str, params: tuple = ()) -> dict | None:
         cursor = await db.execute(sql, params)
         row = await cursor.fetchone()
         return dict(row) if row else None
+
+
+# ─── Пользователи UI ────────────────────────────────────────────────
+
+async def create_ui_user(login: str, password_hash: str, role: str) -> bool:
+    """Создать пользователя. Повторный логин не перезаписывается."""
+    async with _get_conn() as db:
+        try:
+            cursor = await db.execute(
+                "INSERT INTO ui_users (login, password_hash, role, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (login, password_hash, role, now_msk().isoformat())
+            )
+        except sqlite3.IntegrityError:
+            return False
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def get_ui_user(login: str) -> dict | None:
+    """Пользователь по логину (включая хеш пароля)."""
+    async with _get_conn() as db:
+        cursor = await db.execute(
+            "SELECT login, password_hash, role, created_at FROM ui_users WHERE login = ?",
+            (login,)
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+
+async def list_ui_users() -> list[dict]:
+    """Список пользователей без хешей паролей."""
+    async with _get_conn() as db:
+        cursor = await db.execute(
+            "SELECT login, role, created_at FROM ui_users ORDER BY created_at, login"
+        )
+        return [dict(row) for row in await cursor.fetchall()]
+
+
+async def delete_ui_user(login: str) -> bool:
+    """Удалить пользователя вместе с его сессиями."""
+    async with _get_conn() as db:
+        await db.execute("DELETE FROM ui_sessions WHERE login = ?", (login,))
+        cursor = await db.execute("DELETE FROM ui_users WHERE login = ?", (login,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+# ─── Сессии UI ──────────────────────────────────────────────────────
+
+async def create_session(token_hash: str, login: str, role: str,
+                         expires_at: str) -> None:
+    """Создать сессию: прежние сессии этого логина удаляются."""
+    async with _get_conn() as db:
+        await db.execute("DELETE FROM ui_sessions WHERE login = ?", (login,))
+        await db.execute(
+            "INSERT INTO ui_sessions (token_hash, login, role, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (token_hash, login, role, now_msk().isoformat(), expires_at)
+        )
+        await db.execute("DELETE FROM ui_sessions WHERE expires_at < ?",
+                         (now_msk().isoformat(),))
+        await db.commit()
+
+
+async def get_session(token_hash: str) -> dict | None:
+    """Активная сессия по хешу токена; истёкшая не возвращается."""
+    async with _get_conn() as db:
+        cursor = await db.execute(
+            "SELECT login, role, expires_at FROM ui_sessions "
+            "WHERE token_hash = ? AND expires_at >= ?",
+            (token_hash, now_msk().isoformat())
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+
+async def delete_session(token_hash: str) -> bool:
+    """Удалить сессию при выходе."""
+    async with _get_conn() as db:
+        cursor = await db.execute(
+            "DELETE FROM ui_sessions WHERE token_hash = ?", (token_hash,)
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def delete_document(worker_id: str, filename: str) -> bool:
+    """Удалить запись об одном файле документа."""
+    async with _get_conn() as db:
+        cursor = await db.execute(
+            "DELETE FROM worker_documents WHERE worker_id = ? AND filename = ?",
+            (worker_id, filename)
+        )
+        await db.commit()
+        return cursor.rowcount > 0

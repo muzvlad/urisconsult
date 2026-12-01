@@ -42,6 +42,37 @@ class DocumentInfo:
     uploaded_at: str = ""
 
 
+def get_hr_doc_types() -> Dict[str, str]:
+    """HR-типы из конфига документов (префиксы с `ui_`).
+
+    Названия и префиксы задаются в bot/config/documents.py, здесь нет дублей.
+    """
+    _, labels, prefixes = get_document_config()
+    return {key: labels.get(key, key) for key in prefixes if key.startswith('ui_')}
+
+
+def hr_attachment_entries(documents: Dict, labels: Dict[str, str],
+                          editable: bool) -> List[tuple]:
+    """Пункты меню скрепки: (подпись, действие, значение)."""
+    entries: List[tuple] = []
+    for doc_type, label in labels.items():
+        raw = documents.get(doc_type, [])
+        if isinstance(raw, (str, dict)):
+            raw = [raw]
+        for entry in raw:
+            filename = (entry.get('filename', '') if isinstance(entry, dict)
+                        else str(entry))
+            if not filename:
+                continue
+            entries.append((f"Открыть: {filename}", 'open', filename))
+            entries.append((f"Скачать: {filename}", 'download', filename))
+            if editable:
+                entries.append((f"Удалить: {filename}", 'delete', filename))
+        if editable:
+            entries.append((f"Добавить: {label}", 'add', doc_type))
+    return entries
+
+
 class DocumentService:
     """Работа с файлами документов и фото."""
 
@@ -85,6 +116,32 @@ class DocumentService:
                 info.full_path = self._find_document_file(worker.id, doc.prefix, filename)
                 info.exists = info.full_path is not None
                 result.append(info)
+        return result
+
+    def get_hr_documents(self, worker: Worker) -> List[DocumentInfo]:
+        """HR-вложения под скрепкой (не входят в анкету бота)."""
+        from src.api_client import get_db_service
+
+        db_docs = get_db_service().get_documents(worker.id)
+        result = []
+        for doc_type, label in get_hr_doc_types().items():
+            raw = db_docs.get(doc_type, [])
+            if isinstance(raw, (str, dict)):
+                raw = [raw]
+            for entry in raw:
+                filename = (entry.get('filename', '') if isinstance(entry, dict)
+                            else str(entry))
+                if not filename:
+                    continue
+                prefix = self._doc_prefixes.get(doc_type, '')
+                full_path = self._find_document_file(worker.id, prefix, filename)
+                result.append(DocumentInfo(
+                    doc_type=doc_type, label=label, prefix=prefix,
+                    filename=filename, exists=full_path is not None,
+                    full_path=full_path,
+                    uploaded_at=(entry.get('created_at', '')
+                                 if isinstance(entry, dict) else ''),
+                ))
         return result
 
     def _find_document_file(self, worker_id: str, prefix: str,
@@ -331,14 +388,14 @@ class PDFExportService:
         y -= 20
         citizenship = worker.citizenship
         normalized = normalize_citizenship(citizenship)
+        from src.api_client import get_db_service
+        db_docs = get_db_service().get_documents(worker.id)
+
         if normalized in self.doc_service._doc_flows:
             c.setFont(self._font_name, 14)
             c.drawString(50, y, f"Документы ({citizenship}):")
             y -= 25
             c.setFont(self._font_name, 10)
-
-            from src.api_client import get_db_service
-            db_docs = get_db_service().get_documents(worker.id)
 
             for doc in self.doc_service._doc_flows[normalized]:
                 entries = db_docs.get(doc.key, [])
@@ -357,6 +414,28 @@ class PDFExportService:
                 else:
                     c.drawString(70, y, f"{doc.label}: —")
                     y -= 18
+
+        # HR-вложения под скрепкой
+        hr_labels = get_hr_doc_types()
+        hr_files = []
+        for doc_type, label in hr_labels.items():
+            raw = db_docs.get(doc_type, [])
+            if isinstance(raw, (str, dict)):
+                raw = [raw]
+            for entry in raw:
+                filename = (entry.get('filename', '') if isinstance(entry, dict)
+                            else str(entry))
+                if filename:
+                    hr_files.append((label, filename))
+        if hr_files:
+            y -= 10
+            c.setFont(self._font_name, 12)
+            c.drawString(50, y, "Документы HR (скрепка):")
+            y -= 20
+            c.setFont(self._font_name, 10)
+            for label, filename in hr_files:
+                c.drawString(70, y, f"{label}: {filename}")
+                y -= 16
 
         # Замечания
         if worker.is_rejected and worker.reasons:

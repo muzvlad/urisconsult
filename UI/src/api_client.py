@@ -44,14 +44,54 @@ class APIClient:
     def __init__(self, base_url: str, token: str = ""):
         self.base_url = base_url.rstrip("/")
         self.token = token
+        self.session_token: str = ""
         self._cache_dir = Path(os.path.expanduser("~")) / ".urisconsult_cache"
         self._cache_dir.mkdir(exist_ok=True)
 
     def _open(self, req: urllib.request.Request, timeout: int = 30):
-        """Открыть запрос, добавив токен доступа, если он задан."""
+        """Открыть запрос с bootstrap-токеном и сессией пользователя."""
         if self.token:
             req.add_header("X-API-Token", self.token)
+        if self.session_token:
+            req.add_header("X-Session-Token", self.session_token)
         return urllib.request.urlopen(req, timeout=timeout)
+
+    # ── Аутентификация и пользователи ──
+
+    def login(self, login: str, password: str) -> dict:
+        """Войти и запомнить сессионный токен в клиенте."""
+        result = self._post("/api/auth/login", {"login": login, "password": password})
+        self.session_token = str(result.get("session_token", ""))
+        return result
+
+    def logout(self) -> bool:
+        """Завершить сессию на сервере и в клиенте."""
+        try:
+            result = self._post("/api/auth/logout", {})
+            return bool(result.get("ok"))
+        finally:
+            self.session_token = ""
+
+    def me(self) -> dict:
+        """Проверить текущую сессию."""
+        data = self._get("/api/auth/me")
+        return data if isinstance(data, dict) else {}
+
+    def list_users(self) -> List[dict]:
+        """Список пользователей (только админ)."""
+        data = self._get("/api/users")
+        return data if isinstance(data, list) else []
+
+    def create_user(self, login: str, password: str, role: str) -> bool:
+        """Создать пользователя с ролью specialist или manager."""
+        result = self._post("/api/users", {"login": login, "password": password,
+                                           "role": role})
+        return bool(result.get("ok"))
+
+    def delete_user(self, login: str) -> bool:
+        """Удалить пользователя."""
+        result = self._delete(f"/api/users/{urllib.parse.quote(login, safe='')}")
+        return bool(result.get("ok"))
 
     def _get(self, path: str) -> dict | list | None:
         url = self.base_url + path
@@ -145,19 +185,18 @@ class APIClient:
             raise
         return data if isinstance(data, dict) else {}
 
-    def replace_document(self, worker_id: str, doc_type: str,
-                         old_filename: str, file_path: Path) -> bool:
-        """Перезалить документ: заменить файл с тем же именем."""
+    def _upload_document(self, worker_id: str, doc_type: str,
+                         file_path: Path, old_filename: str = "") -> bool:
+        """Отправить файл на API; с old_filename — замена, без него — добавление."""
         url = self.base_url + f"/api/workers/{worker_id}/documents"
         try:
             boundary = "----urisconsult" + str(id(file_path))
-            parts = []
-            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"doc_type\"\r\n\r\n{doc_type}\r\n")
-            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"old_filename\"\r\n\r\n{old_filename}\r\n")
-            filename = file_path.name
+            parts = [f"--{boundary}\r\nContent-Disposition: form-data; name=\"doc_type\"\r\n\r\n{doc_type}\r\n"]
+            if old_filename:
+                parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"old_filename\"\r\n\r\n{old_filename}\r\n")
             parts.append(
                 f"--{boundary}\r\n"
-                f"Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+                f"Content-Disposition: form-data; name=\"file\"; filename=\"{file_path.name}\"\r\n"
                 f"Content-Type: application/octet-stream\r\n\r\n"
             )
             head = "".join(parts).encode()
@@ -168,17 +207,34 @@ class APIClient:
             req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
             with self._open(req, 60) as resp:
                 result = json.loads(resp.read().decode())
-            if result.get("ok"):
+            if result.get("ok") and old_filename:
                 self._drop_cache(worker_id, old_filename)
             return bool(result.get("ok"))
         except urllib.error.HTTPError as e:
-            logger.warning("replace_document %s failed: %s", url, e.code)
+            logger.warning("upload_document %s failed: %s", url, e.code)
             raise APIError(e.code, _error_text(e)) from e
         except APIError:
             raise
         except Exception as e:
-            logger.warning("replace_document %s failed: %s", url, e)
+            logger.warning("upload_document %s failed: %s", url, e)
             return False
+
+    def replace_document(self, worker_id: str, doc_type: str,
+                         old_filename: str, file_path: Path) -> bool:
+        """Перезалить документ: заменить файл с тем же именем."""
+        return self._upload_document(worker_id, doc_type, file_path, old_filename)
+
+    def add_document(self, worker_id: str, doc_type: str, file_path: Path) -> bool:
+        """Добавить новый документ (HR-вложение)."""
+        return self._upload_document(worker_id, doc_type, file_path)
+
+    def delete_hr_document(self, worker_id: str, filename: str) -> bool:
+        """Удалить конкретное HR-вложение."""
+        result = self._delete(
+            f"/api/workers/{worker_id}/documents/{urllib.parse.quote(filename, safe='')}"
+        )
+        self._drop_cache(worker_id, filename)
+        return bool(result.get("ok"))
 
     def _drop_cache(self, worker_id: str, filename: str) -> None:
         """Удалить кэшированный файл — после перезаливки содержимое изменилось."""

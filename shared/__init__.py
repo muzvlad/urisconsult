@@ -24,6 +24,14 @@ WORKERS_TABLE = "workers"
 WORKER_DOCUMENTS_TABLE = "worker_documents"
 WORKER_MEETINGS_TABLE = "worker_meetings"
 WORKER_NOTES_TABLE = "worker_notes"
+UI_USERS_TABLE = "ui_users"
+UI_SESSIONS_TABLE = "ui_sessions"
+
+# HR-вложения: создаются только из UI, в анкете бота не участвуют.
+HR_DOC_TYPES = {
+    "ui_labor_contract": "Трудовой договор",
+    "ui_notification": "Уведомление",
+}
 
 # Схема таблицы работников
 WORKER_SCHEMA = f"""
@@ -95,6 +103,26 @@ CREATE TABLE IF NOT EXISTS {WORKER_NOTES_TABLE} (
     created_at TEXT,
     updated_at TEXT,
     FOREIGN KEY (worker_id) REFERENCES {WORKERS_TABLE}(id)
+)
+"""
+
+# Пользователи UI и их сессии. Админ в таблице не хранится — только в env бота.
+UI_USERS_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {UI_USERS_TABLE} (
+    login TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('specialist', 'manager')),
+    created_at TEXT NOT NULL
+)
+"""
+
+UI_SESSIONS_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {UI_SESSIONS_TABLE} (
+    token_hash TEXT PRIMARY KEY,
+    login TEXT NOT NULL,
+    role TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
 )
 """
 

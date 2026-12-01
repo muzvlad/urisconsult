@@ -129,7 +129,7 @@ class TestDatabaseSchema:
         assert {'customer', 'legal_entity', 'hr_status', 'archived_at', 'documents_signed'} <= worker_cols
         assert {'notified_at', 'reminded_at'} <= meeting_cols
         assert meeting[0] and meeting[1]
-        assert version == 7
+        assert version == 8
 
     def test_workers_table_columns(self, fresh_db):
         db_path, users_dir, docs_dir = fresh_db

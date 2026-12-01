@@ -9,12 +9,16 @@ import tempfile
 import mimetypes
 import logging
 import threading
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, g
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import DB_PATH, DOCS_DIR, API_PORT, API_TOKEN, MAX_FILE_SIZE
+from config import (DB_PATH, DOCS_DIR, API_PORT, API_TOKEN, ADMIN_LOGIN,
+                    ADMIN_PASSWORD, MAX_FILE_SIZE)
+from config.documents import DOC_PREFIXES
+from services import auth as auth_service
 from services import db
+from shared import HR_DOC_TYPES
 
 app = Flask(__name__)
 
@@ -34,14 +38,42 @@ MIME_OVERRIDES = {
 # Без этой проверки worker_id='..' уводит пути за пределы DOCS_DIR.
 SAFE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 SAFE_FILENAME_RE = re.compile(r'^[A-Za-z0-9_.-]{1,128}$')
+SAFE_LOGIN_RE = re.compile(r'^[A-Za-z0-9_.-]{3,32}$')
+
+ROLE_LEVELS = {'specialist': 1, 'manager': 2, 'admin': 3}
+PUBLIC_ENDPOINTS = {'auth_login'}
+ANY_SESSION_ENDPOINTS = {'auth_logout', 'auth_me'}
+ADMIN_ENDPOINTS = {'list_users', 'create_user', 'delete_user'}
 
 _loop: asyncio.AbstractEventLoop | None = None
 _loop_lock = threading.Lock()
 
 
+def _current_session() -> dict | None:
+    """Найти живую сессию по токену из заголовка."""
+    token = request.headers.get('X-Session-Token', '')
+    if not token:
+        return None
+    return run_async(db.get_session(auth_service.hash_token(token)))
+
+
+def _required_role() -> str:
+    """Минимальная роль для текущего маршрута.
+
+    Политика собрана здесь, а не в обработчиках: новый маршрут по умолчанию
+    считается мутирующим и требует `manager`, а чтение — любую сессию.
+    """
+    endpoint = request.endpoint
+    if endpoint in ADMIN_ENDPOINTS:
+        return 'admin'
+    if endpoint in ANY_SESSION_ENDPOINTS or request.method in ('GET', 'HEAD', 'OPTIONS'):
+        return 'specialist'
+    return 'manager'
+
+
 @app.before_request
 def _guard_request():
-    """Авторизация и проверка параметров пути до обработчика."""
+    """Bootstrap-токен, проверка пути, сессия и роль — до обработчика."""
     if API_TOKEN:
         token = request.headers.get('X-API-Token', '')
         if not token or not hmac.compare_digest(token.encode(), API_TOKEN.encode()):
@@ -56,6 +88,23 @@ def _guard_request():
     if filename is not None and (not SAFE_FILENAME_RE.match(filename)
                                  or '..' in filename):
         return jsonify({"error": "Invalid filename"}), 400
+
+    login = args.get('login')
+    if login is not None and not SAFE_LOGIN_RE.match(login):
+        return jsonify({"error": "Invalid login"}), 400
+
+    endpoint = request.endpoint
+    if endpoint is None or endpoint in PUBLIC_ENDPOINTS:
+        return None
+
+    session = _current_session()
+    if session is None:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    required = _required_role()
+    if ROLE_LEVELS.get(session['role'], 0) < ROLE_LEVELS[required]:
+        return jsonify({"error": "Forbidden"}), 403
+    g.session = session
 
 
 def _ensure_loop():
@@ -122,6 +171,79 @@ def _valid_hr_date(value: str) -> bool:
     return False
 
 
+# ─── Аутентификация и пользователи UI ───────────────────────────────
+
+@app.route('/api/auth/login', methods=['POST'])
+def auth_login():
+    """Проверить креды и выдать сессию на 24 часа."""
+    data = request.get_json(silent=True) or {}
+    login = str(data.get('login', '')).strip()
+    password = str(data.get('password', ''))
+    role = None
+
+    if (ADMIN_LOGIN and ADMIN_PASSWORD
+            and hmac.compare_digest(login, ADMIN_LOGIN)
+            and hmac.compare_digest(password, ADMIN_PASSWORD)):
+        role = 'admin'
+    else:
+        user = run_async(db.get_ui_user(login))
+        if user and auth_service.verify_password(password, user['password_hash']):
+            role = user['role']
+
+    if role is None:
+        return jsonify({"error": "Invalid credentials"}), 401
+
+    token = auth_service.new_session_token()
+    expires_at = auth_service.session_expiry()
+    run_async(db.create_session(auth_service.hash_token(token), login, role, expires_at))
+    return jsonify({"session_token": token, "login": login,
+                    "role": role, "expires_at": expires_at})
+
+
+@app.route('/api/auth/logout', methods=['POST'])
+def auth_logout():
+    """Завершить текущую сессию."""
+    token = request.headers.get('X-Session-Token', '')
+    run_async(db.delete_session(auth_service.hash_token(token)))
+    return jsonify({"ok": True})
+
+
+@app.route('/api/auth/me', methods=['GET'])
+def auth_me():
+    """Данные текущего пользователя."""
+    session = g.session
+    return jsonify({"login": session['login'], "role": session['role'],
+                    "expires_at": session['expires_at']})
+
+
+@app.route('/api/users', methods=['GET'])
+def list_users():
+    """Список пользователей (админ не хранится в БД)."""
+    return jsonify(run_async(db.list_ui_users()))
+
+
+@app.route('/api/users', methods=['POST'])
+def create_user():
+    """Создать пользователя с ролью specialist или manager."""
+    data = request.get_json(silent=True) or {}
+    login = str(data.get('login', '')).strip()
+    password = str(data.get('password', ''))
+    role = str(data.get('role', ''))
+    if not SAFE_LOGIN_RE.match(login) or len(password) < 8 or role not in ('specialist', 'manager'):
+        return jsonify({"error": "Invalid user data"}), 400
+    if not run_async(db.create_ui_user(login, auth_service.hash_password(password), role)):
+        return jsonify({"error": "User already exists"}), 409
+    return jsonify({"ok": True})
+
+
+@app.route('/api/users/<login>', methods=['DELETE'])
+def delete_user(login):
+    """Удалить пользователя и все его сессии."""
+    if not run_async(db.delete_ui_user(login)):
+        return jsonify({"error": "User not found"}), 404
+    return jsonify({"ok": True})
+
+
 # ─── Workers ───────────────────────────────────────────────────────────
 
 @app.route('/api/workers', methods=['GET'])
@@ -174,6 +296,29 @@ def get_worker_documents(worker_id):
         return jsonify({"error": "Internal error"}), 500
 
 
+def _next_document_index(worker_id: str, doc_type: str, ext: str) -> int:
+    """Первый свободный индекс для multi-file документа.
+
+    FileSaver.save_document с индексом 1 перезаписал бы уже существующий файл,
+    поэтому добавление HR-вложения ищет имя, которого ещё нет.
+    """
+    prefix = DOC_PREFIXES.get(doc_type, 'doc')
+    entries = run_async(db.get_worker_documents(worker_id)).get(doc_type, [])
+    taken = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            taken.add(entry.get('filename', ''))
+        else:
+            taken.add(str(entry))
+    worker_dir = os.path.join(DOCS_DIR, worker_id)
+    index = 1
+    while True:
+        candidate = f"{prefix}{ext}" if index <= 1 else f"{prefix}_{index}{ext}"
+        if candidate not in taken and not os.path.exists(os.path.join(worker_dir, candidate)):
+            return index
+        index += 1
+
+
 @app.route('/api/workers/<worker_id>/documents', methods=['POST'])
 def upload_document(worker_id):
     """Загрузка/перезаливка документа из UI. multipart: doc_type, file, old_filename(optional)."""
@@ -209,7 +354,8 @@ def upload_document(worker_id):
                 shutil.copy2(tmp_path, new_path)
                 run_async(db.replace_document(worker_id, doc_type, old_filename))
             else:
-                filename = FileSaver.save_document(tmp_path, worker_id, doc_type)
+                index = _next_document_index(worker_id, doc_type, src_ext)
+                filename = FileSaver.save_document(tmp_path, worker_id, doc_type, index)
                 # Без записи в БД документ не виден в карточке
                 run_async(db.add_document(worker_id, doc_type, filename))
 
@@ -224,6 +370,29 @@ def upload_document(worker_id):
     except Exception as e:
         _logger.error("upload_document(%s) error: %s", worker_id, e)
         return jsonify({"error": "Internal error"}), 500
+
+
+@app.route('/api/workers/<worker_id>/documents/<filename>', methods=['DELETE'])
+def delete_hr_document(worker_id, filename):
+    """Удалить конкретное HR-вложение: файл и запись в БД."""
+    docs = run_async(db.get_worker_documents(worker_id))
+    doc_type = None
+    for key in HR_DOC_TYPES:
+        for entry in docs.get(key, []):
+            name = entry.get('filename', '') if isinstance(entry, dict) else str(entry)
+            if name == filename:
+                doc_type = key
+                break
+        if doc_type:
+            break
+    if not doc_type:
+        return jsonify({"error": "Attachment not found"}), 404
+
+    path = os.path.join(DOCS_DIR, worker_id, os.path.basename(filename))
+    if os.path.isfile(path):
+        os.remove(path)
+    run_async(db.delete_document(worker_id, filename))
+    return jsonify({"ok": True})
 
 
 @app.route('/api/workers/<worker_id>', methods=['PUT'])

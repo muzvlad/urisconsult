@@ -16,20 +16,28 @@ from src.config import (get_config, get_paths, center_window, get_document_confi
                         _icon_path)
 from src.api_client import get_db_service as get_api_client
 from src.services import (get_document_service, get_telegram_service,
-                          get_pdf_service, get_excel_service)
+                          get_pdf_service, get_excel_service, get_hr_doc_types)
 from src.models import Worker
 from src.widgets import NotificationBell, WorkerListWidget, DocumentViewer, PhotoWidget
 from src.dialogs import (NotificationsWindow, RejectDialog, MeetingDialog, NoteDialog,
-                         LegalEntityDialog, ask_yes_no, show_info, show_error, show_warning)
+                         LegalEntityDialog, HRAttachmentsMenu, UsersDialog,
+                         ask_yes_no, show_info, show_error, show_warning)
+from src.permissions import role_actions, role_label
+from src.auth_session import clear_session_token, restore_session
 from src.logging_config import setup_logging, get_logger, log_error, log_exception, log_info, diagnostic_log
 
 
 class DBViewerApp:
     """Главное приложение просмотра карточек сотрудников."""
 
-    def __init__(self, root: tk.Tk, splash: Optional[tk.Toplevel] = None):
+    def __init__(self, root: tk.Tk, splash: Optional[tk.Toplevel] = None,
+                 user: Optional[dict] = None, api=None):
         self.root = root
         self.splash = splash
+        self.user = user or {'login': '', 'role': 'specialist'}
+        self.role = self.user.get('role', 'specialist')
+        self.actions = role_actions(self.role)
+        self.logout_requested = False
 
         self._splash_update("Получение конфигурации...")
         self.config = get_config()
@@ -44,8 +52,8 @@ class DBViewerApp:
         self.excel_service = get_excel_service()
 
         self._splash_update("Подключение к API...")
-        self.api = get_api_client()
-        diagnostic_log("API клиент инициализирован")
+        self.api = api or get_api_client()
+        diagnostic_log(f"API клиент инициализирован, роль: {self.role}")
 
         # Состояние
         self.search_results: List[Worker] = []
@@ -155,6 +163,49 @@ class DBViewerApp:
         """Обновить текущий список с текущими фильтрами."""
         self._execute_search()
 
+    def _require_edit(self) -> bool:
+        """Проверить право на изменение перед мутирующим действием."""
+        if not self.actions['edit']:
+            show_warning(self.root, "Доступ запрещён",
+                         "Ваша роль позволяет только просмотр и скачивание")
+            return False
+        return True
+
+    def _open_users(self) -> None:
+        """Диалог управления пользователями (только администратор)."""
+        if not self.actions['users']:
+            show_warning(self.root, "Доступ запрещён", "Только администратор")
+            return
+        UsersDialog(self.root, self.api)
+
+    def _logout(self) -> None:
+        """Завершить сессию и вернуться к окну входа."""
+        try:
+            if getattr(self, '_bell_stop', None):
+                self._bell_stop.set()
+            self.api.logout()
+        except Exception as e:
+            log_error(f"Logout error: {e}")
+        finally:
+            clear_session_token()
+            self.api.session_token = ''
+            self.logout_requested = True
+            self.root.quit()
+
+    def _open_hr_attachments(self, worker: Worker, button=None) -> None:
+        """Открыть меню скрепки в детальной карточке."""
+        menu = HRAttachmentsMenu(
+            self.root, worker, self.api, self.doc_service,
+            editable=self.actions['edit'],
+            on_changed=self._refresh_current_worker,
+        )
+        if button is not None:
+            x = button.winfo_rootx()
+            y = button.winfo_rooty() + button.winfo_height()
+        else:
+            x, y = self.root.winfo_pointerx(), self.root.winfo_pointery()
+        menu.show(x, y)
+
     def _create_top_bar(self) -> None:
         """Создание верхней панели с иконкой в заголовке."""
         top_frame = tk.Frame(self.root, bg=self.config.header_bg, pady=8)
@@ -191,6 +242,18 @@ class DBViewerApp:
                                   width=10, font=(FONT_FAMILY, 10))
         show_combo.pack(side=tk.LEFT)
         show_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_current_list())
+
+        # Пользователь и выход — доступны всем ролям
+        tk.Label(top_frame, text=f"{role_label(self.role)}: {self.user.get('login', '')}",
+                 bg=self.config.header_bg, fg='white',
+                 font=(FONT_FAMILY, 9)).pack(side=tk.RIGHT, padx=8)
+        tk.Button(top_frame, text="Выход", command=self._logout,
+                  bg=self.config.accent_gray, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                  padx=10, relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT, padx=5)
+        if self.actions['users']:
+            tk.Button(top_frame, text="Пользователи", command=self._open_users,
+                      bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                      padx=10, relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT, padx=5)
 
         # Колокольчик уведомлений
         bell_frame = tk.Frame(top_frame, bg=self.config.header_bg)
@@ -419,7 +482,8 @@ class DBViewerApp:
             on_refresh=self._refresh_notifications,
             on_accept=self._accept_worker,
             on_reject=self._reject_worker,
-            on_view=self._view_worker_details
+            on_view=self._view_worker_details,
+            editable=self.actions['edit'],
         )
 
     def _refresh_notifications(self) -> None:
@@ -533,6 +597,8 @@ class DBViewerApp:
 
     def _accept_worker(self, worker: Worker) -> None:
         """Принять анкету."""
+        if not self._require_edit():
+            return
         try:
             if self.api.accept_worker(worker.id):
                 show_info(self.root, "Готово", f"Анкета #{worker.id} принята!")
@@ -550,6 +616,8 @@ class DBViewerApp:
 
     def _reject_worker(self, worker: Worker) -> None:
         """Отклонить анкету — открыть диалог выбора полей."""
+        if not self._require_edit():
+            return
         log_info(f"Opening reject dialog for worker {worker.id}")
         RejectDialog(self.root, worker, lambda w, reasons: self._handle_reject(w, reasons))
 
@@ -574,6 +642,8 @@ class DBViewerApp:
 
     def _edit_worker(self, worker: Worker) -> None:
         """Открыть диалог редактирования сотрудника."""
+        if not self._require_edit():
+            return
         from src.dialogs import EditDialog
 
         def on_save(updated: Worker):
@@ -595,6 +665,8 @@ class DBViewerApp:
 
     def _archive_worker(self, worker: Worker) -> None:
         """Поместить анкету в архив."""
+        if not self._require_edit():
+            return
         if not ask_yes_no(self.root, "Архив",
                           f"Убрать анкету #{worker.id} — {worker.name} в архив?"):
             return
@@ -616,6 +688,8 @@ class DBViewerApp:
 
     def _unarchive_worker(self, worker: Worker) -> None:
         """Вернуть анкету из архива."""
+        if not self._require_edit():
+            return
         try:
             if self.api.unarchive_worker(worker.id):
                 show_info(self.root, "Готово", f"Анкета #{worker.id} возвращена из архива.")
@@ -634,6 +708,9 @@ class DBViewerApp:
 
     def _edit_legal_entity(self, worker: Worker) -> None:
         """Изменить юр. лицо отдельным запросом."""
+        if not self._require_edit():
+            return
+
         def on_save(value: str) -> None:
             try:
                 if self.api.set_legal_entity(worker.id, value):
@@ -652,6 +729,9 @@ class DBViewerApp:
 
     def _open_note(self, worker: Worker, note: Optional[dict] = None) -> None:
         """Добавить или изменить комментарий."""
+        if not self._require_edit():
+            return
+
         def on_save(text: str) -> None:
             try:
                 if note:
@@ -673,6 +753,8 @@ class DBViewerApp:
 
     def _delete_note(self, worker: Worker, note: dict) -> None:
         """Удалить комментарий с подтверждением."""
+        if not self._require_edit():
+            return
         if not ask_yes_no(self.root, "Удаление", "Удалить комментарий?"):
             return
         try:
@@ -695,6 +777,8 @@ class DBViewerApp:
 
     def _delete_worker(self, worker: Worker) -> None:
         """Удалить сотрудника из БД и файлов."""
+        if not self._require_edit():
+            return
         from src.dialogs import ask_yes_no
 
         if not ask_yes_no(self.root, "Удаление",
@@ -722,6 +806,8 @@ class DBViewerApp:
 
     def _replace_document(self, worker: Worker, doc: DocumentInfo) -> None:
         """Перезалить документ анкеты из UI."""
+        if not self._require_edit():
+            return
         from tkinter import filedialog
 
         file_path = filedialog.askopenfilename(
@@ -780,6 +866,8 @@ class DBViewerApp:
                              values=[HR_STATUS_LABELS[k] for k in HR_STATUS_KEYS],
                              font=(FONT_FAMILY, 10))
         combo.pack(side=tk.LEFT, padx=(6, 6))
+        if not self.actions['edit']:
+            combo.configure(state='disabled')
 
         key_by_label = {HR_STATUS_LABELS[k]: k for k in HR_STATUS_KEYS}
         plaque = tk.Label(fields_row, text=current_label, font=(FONT_FAMILY, 9, 'bold'),
@@ -790,6 +878,8 @@ class DBViewerApp:
         date_entry.pack(side=tk.LEFT, padx=(18, 6))
         if worker.hr_status_date:
             date_entry.insert(0, format_date(worker.hr_status_date))
+        if not self.actions['edit']:
+            date_entry.configure(state='disabled')
 
         def current_key() -> str:
             return key_by_label.get(status_var.get(), 'not_processed')
@@ -797,7 +887,8 @@ class DBViewerApp:
         def refresh_style(*_args) -> None:
             style = hr_status_style(current_key())
             plaque.config(text=style['label'], bg=style['bg'], fg=style['fg'])
-            date_entry.config(state='normal')
+            if self.actions['edit']:
+                date_entry.config(state='normal')
 
         def save() -> None:
             key = current_key()
@@ -828,9 +919,11 @@ class DBViewerApp:
         save_row = tk.Frame(block, bg='white')
         save_row.pack(side=tk.TOP, anchor=tk.W, pady=(8, 0))
         SAVE_GREEN = '#1f7a4c'  # затемнённый accent_green (#27ae60)
-        tk.Button(save_row, text="Сохранить", command=save,
-                  bg=SAVE_GREEN, fg='white', font=(FONT_FAMILY, 9, 'bold'),
-                  padx=14, relief=tk.SOLID, borderwidth=1, cursor='hand2').pack(side=tk.LEFT)
+        if self.actions['edit']:
+            tk.Button(save_row, text="Сохранить", command=save,
+                      bg=SAVE_GREEN, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                      padx=14, relief=tk.SOLID, borderwidth=1, cursor='hand2'
+                      ).pack(side=tk.LEFT)
 
         # Блок «Документы подписаны»
         docs_row = tk.Frame(block, bg='white')
@@ -839,6 +932,7 @@ class DBViewerApp:
         docs_cb = tk.Checkbutton(docs_row, text="Документы подписаны",
                                  variable=docs_var, bg='white',
                                  font=(FONT_FAMILY, 10, 'bold'),
+                                 state='normal' if self.actions['edit'] else 'disabled',
                                  cursor='hand2')
         docs_cb.pack(side=tk.LEFT)
 
@@ -857,9 +951,11 @@ class DBViewerApp:
                 log_error(f"Error saving documents signed {worker.id}: {e}", exc_info=True)
                 show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
-        tk.Button(docs_row, text="Сохранить", command=save_docs,
-                  bg=SAVE_GREEN, fg='white', font=(FONT_FAMILY, 9, 'bold'),
-                  padx=14, relief=tk.SOLID, borderwidth=1, cursor='hand2').pack(side=tk.LEFT, padx=(10, 0))
+        if self.actions['edit']:
+            tk.Button(docs_row, text="Сохранить", command=save_docs,
+                      bg=SAVE_GREEN, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                      padx=14, relief=tk.SOLID, borderwidth=1, cursor='hand2'
+                      ).pack(side=tk.LEFT, padx=(10, 0))
 
         refresh_style()
 
@@ -902,30 +998,39 @@ class DBViewerApp:
         btn_frame = tk.Frame(left_col, bg='white')
         btn_frame.pack(anchor=tk.W, pady=(8, 0))
 
-        tk.Button(btn_frame, text="✏️ Редактировать",
-                  command=lambda: self._edit_worker(worker),
-                  bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
-                  padx=12, relief=tk.FLAT, cursor='hand2'
-                  ).pack(side=tk.LEFT, padx=(0, 5))
+        # Скрепка доступна всем ролям: добавление и удаление внутри меню
+        clip_btn = tk.Button(btn_frame, text="Документы HR",
+                             command=lambda: self._open_hr_attachments(worker, clip_btn),
+                             bg=self.config.accent_blue, fg='white',
+                             font=(FONT_FAMILY, 9, 'bold'),
+                             padx=12, relief=tk.FLAT, cursor='hand2')
+        clip_btn.pack(side=tk.LEFT, padx=(0, 5))
 
-        if worker.is_archived:
-            tk.Button(btn_frame, text="Вернуть из архива",
-                      command=lambda: self._unarchive_worker(worker),
-                      bg=self.config.accent_green, fg='white', font=(FONT_FAMILY, 9, 'bold'),
-                      padx=12, relief=tk.FLAT, cursor='hand2'
-                      ).pack(side=tk.LEFT, padx=(0, 5))
-        else:
-            tk.Button(btn_frame, text="В архив",
-                      command=lambda: self._archive_worker(worker),
-                      bg=self.config.accent_gray, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+        if self.actions['edit']:
+            tk.Button(btn_frame, text="✏️ Редактировать",
+                      command=lambda: self._edit_worker(worker),
+                      bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
                       padx=12, relief=tk.FLAT, cursor='hand2'
                       ).pack(side=tk.LEFT, padx=(0, 5))
 
-        tk.Button(btn_frame, text="🗑 Удалить",
-                  command=lambda: self._delete_worker(worker),
-                  bg=self.config.accent_red, fg='white', font=(FONT_FAMILY, 9, 'bold'),
-                  padx=12, relief=tk.FLAT, cursor='hand2'
-                  ).pack(side=tk.LEFT)
+            if worker.is_archived:
+                tk.Button(btn_frame, text="Вернуть из архива",
+                          command=lambda: self._unarchive_worker(worker),
+                          bg=self.config.accent_green, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                          padx=12, relief=tk.FLAT, cursor='hand2'
+                          ).pack(side=tk.LEFT, padx=(0, 5))
+            else:
+                tk.Button(btn_frame, text="В архив",
+                          command=lambda: self._archive_worker(worker),
+                          bg=self.config.accent_gray, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                          padx=12, relief=tk.FLAT, cursor='hand2'
+                          ).pack(side=tk.LEFT, padx=(0, 5))
+
+            tk.Button(btn_frame, text="🗑 Удалить",
+                      command=lambda: self._delete_worker(worker),
+                      bg=self.config.accent_red, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                      padx=12, relief=tk.FLAT, cursor='hand2'
+                      ).pack(side=tk.LEFT)
 
         self._build_hr_block(left_col, worker)
 
@@ -994,10 +1099,11 @@ class DBViewerApp:
         tk.Label(legal_row, text=f"Юр. лицо: {worker.legal_entity or '—'}",
                  font=(FONT_FAMILY, 11), bg='white', anchor='w',
                  wraplength=500, justify=tk.LEFT).pack(side=tk.LEFT, fill=tk.X, expand=True)
-        tk.Button(legal_row, text="Изменить",
-                  command=lambda: self._edit_legal_entity(worker),
-                  bg='white', fg=self.config.accent_blue, font=(FONT_FAMILY, 9),
-                  relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT)
+        if self.actions['edit']:
+            tk.Button(legal_row, text="Изменить",
+                      command=lambda: self._edit_legal_entity(worker),
+                      bg='white', fg=self.config.accent_blue, font=(FONT_FAMILY, 9),
+                      relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT)
 
         # Родственники
         relatives = getattr(worker, 'relatives', None) or []
@@ -1023,12 +1129,13 @@ class DBViewerApp:
         tk.Label(header_row, text="Встречи:",
                  font=(FONT_FAMILY, 13, 'bold'), bg='white', anchor='w').pack(side=tk.LEFT)
 
-        def _open_meeting_dialog():
-            from src.dialogs import MeetingDialog
-            MeetingDialog(self.root, worker, lambda: self._refresh_current_worker())
-        tk.Button(header_row, text="+ Добавить встречу", command=_open_meeting_dialog,
-                  bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
-                  padx=12, pady=2, relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT)
+        if self.actions['edit']:
+            def _open_meeting_dialog():
+                from src.dialogs import MeetingDialog
+                MeetingDialog(self.root, worker, lambda: self._refresh_current_worker())
+            tk.Button(header_row, text="+ Добавить встречу", command=_open_meeting_dialog,
+                      bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                      padx=12, pady=2, relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT)
 
         if meetings:
             for m in meetings:
@@ -1048,10 +1155,11 @@ class DBViewerApp:
         notes_header.pack(fill=tk.X, padx=10, pady=(10, 5))
         tk.Label(notes_header, text="Комментарии:", font=(FONT_FAMILY, 13, 'bold'),
                  bg='white', anchor='w').pack(side=tk.LEFT)
-        tk.Button(notes_header, text="+ Добавить комментарий",
-                  command=lambda: self._open_note(worker),
-                  bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
-                  padx=12, pady=2, relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT)
+        if self.actions['edit']:
+            tk.Button(notes_header, text="+ Добавить комментарий",
+                      command=lambda: self._open_note(worker),
+                      bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
+                      padx=12, pady=2, relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT)
         try:
             notes = self.api.get_notes(worker.id)
         except Exception:
@@ -1063,16 +1171,17 @@ class DBViewerApp:
                 tk.Label(row, text=note.get('text', ''), font=(FONT_FAMILY, 10),
                          bg='white', anchor='w', justify=tk.LEFT,
                          wraplength=600).pack(side=tk.LEFT, fill=tk.X, expand=True)
-                tk.Button(row, text="Удалить",
-                          command=lambda n=note: self._delete_note(worker, n),
-                          bg='white', fg=self.config.accent_red,
-                          font=(FONT_FAMILY, 9), relief=tk.FLAT,
-                          cursor='hand2').pack(side=tk.RIGHT, padx=4)
-                tk.Button(row, text="Изменить",
-                          command=lambda n=note: self._open_note(worker, n),
-                          bg='white', fg=self.config.accent_blue,
-                          font=(FONT_FAMILY, 9), relief=tk.FLAT,
-                          cursor='hand2').pack(side=tk.RIGHT, padx=4)
+                if self.actions['edit']:
+                    tk.Button(row, text="Удалить",
+                              command=lambda n=note: self._delete_note(worker, n),
+                              bg='white', fg=self.config.accent_red,
+                              font=(FONT_FAMILY, 9), relief=tk.FLAT,
+                              cursor='hand2').pack(side=tk.RIGHT, padx=4)
+                    tk.Button(row, text="Изменить",
+                              command=lambda n=note: self._open_note(worker, n),
+                              bg='white', fg=self.config.accent_blue,
+                              font=(FONT_FAMILY, 9), relief=tk.FLAT,
+                              cursor='hand2').pack(side=tk.RIGHT, padx=4)
                 tk.Label(row, text=format_datetime(note.get('created_at', '')),
                          font=(FONT_FAMILY, 8), bg='white', fg='#999'
                          ).pack(side=tk.RIGHT, padx=4)
@@ -1097,6 +1206,8 @@ class DBViewerApp:
                     entries = [entries]
                 if not entries or doc_type == 'photo':
                     continue
+                if doc_type in get_hr_doc_types():
+                    continue  # HR-вложения показывает только скрепка
                 label = self.doc_service.get_document_label(doc_type)
                 for i, entry in enumerate(entries, 1):
                     filename = entry.get('filename', '') if isinstance(entry, dict) else str(entry)
@@ -1140,7 +1251,8 @@ class DBViewerApp:
                     DocumentViewer(
                         self.scrollable_frame, doc,
                         self.doc_service.open_file,
-                        on_replace=lambda d=doc: self._replace_document(worker, d),
+                        on_replace=(lambda d=doc: self._replace_document(worker, d)
+                                    if self.actions['edit'] else None),
                     ).pack(fill=tk.X, padx=5, pady=3)
 
             if missing_docs:
@@ -1292,12 +1404,14 @@ class DBViewerApp:
             show_error(self.root, "Ошибка", f"Ошибка экспорта: {e}")
 
 
-def main(root=None, splash=None) -> None:
+def main(root=None, splash=None, user=None, api=None) -> None:
     """Точка входа приложения.
 
     Args:
         root: Корневое окно tk.Tk() (создаётся в db_viewer.py)
         splash: Splash window (Toplevel) для закрытия после загрузки
+        user: Данные вошедшего пользователя (логин, роль)
+        api: Клиент API с установленным сессионным токеном
     """
     diagnostic_log("main() вызван")
     setup_logging(level=logging.INFO)
@@ -1317,25 +1431,39 @@ def main(root=None, splash=None) -> None:
             except Exception:
                 pass
 
-        diagnostic_log("Инициализация приложения...")
-        app = DBViewerApp(root, splash=splash)
-        diagnostic_log("Приложение инициализировано")
+        api = api or get_api_client()
+        while True:
+            # После «Выход» сессии нет — показываем окно входа заново
+            if not user:
+                user = restore_session(api, parent=root)
 
-        # Закрываем splash — приложение готово
-        if splash:
-            try:
-                splash.destroy()
-            except Exception:
-                pass
+            diagnostic_log("Инициализация приложения...")
+            app = DBViewerApp(root, splash=splash, user=user, api=api)
+            diagnostic_log("Приложение инициализировано")
 
-        root.deiconify()
-        root.lift()
-        root.focus_force()
-        diagnostic_log("Окно поднято на передний план")
+            # Закрываем splash — приложение готово
+            if splash:
+                try:
+                    splash.destroy()
+                except Exception:
+                    pass
+                splash = None
 
-        diagnostic_log("Запуск mainloop...")
-        root.mainloop()
-        diagnostic_log("Mainloop завершён")
+            root.deiconify()
+            root.lift()
+            root.focus_force()
+            diagnostic_log("Окно поднято на передний план")
+
+            diagnostic_log("Запуск mainloop...")
+            root.mainloop()
+            diagnostic_log("Mainloop завершён")
+            if not app.logout_requested:
+                break
+
+            # Очищаем старые виджеты и возвращаемся к окну входа
+            for widget in root.winfo_children():
+                widget.destroy()
+            user = None
 
     except Exception as e:
         diagnostic_log(f"ОШИБКА: {e}")

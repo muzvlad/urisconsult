@@ -309,12 +309,14 @@ class WorkerCardWidget(tk.Frame):
                  worker: Worker,
                  on_accept: Callable[[Worker], None],
                  on_reject: Callable[[Worker], None],
-                 on_view: Callable[[Worker], None]):
+                 on_view: Callable[[Worker], None],
+                 editable: bool = True):
         super().__init__(parent, bg='white', relief=tk.RAISED, borderwidth=1, padx=10, pady=8)
         self.worker = worker
         self.on_accept = on_accept
         self.on_reject = on_reject
         self.on_view = on_view
+        self.editable = editable
         self.config = get_config()
 
         self._build_ui()
@@ -357,17 +359,18 @@ class WorkerCardWidget(tk.Frame):
         btn_frame = tk.Frame(self, bg='white')
         btn_frame.pack(fill=tk.X, pady=(8, 0))
 
-        tk.Button(btn_frame, text="✅ Принять",
-                  command=lambda: self.on_accept(self.worker),
-                  bg=self.config.accent_green, fg='white', font=(FONT_FAMILY, 10, 'bold'),
-                  padx=15, relief=tk.FLAT, cursor='hand2'
-                  ).pack(side=tk.LEFT, padx=(0, 5))
+        if self.editable:
+            tk.Button(btn_frame, text="✅ Принять",
+                      command=lambda: self.on_accept(self.worker),
+                      bg=self.config.accent_green, fg='white', font=(FONT_FAMILY, 10, 'bold'),
+                      padx=15, relief=tk.FLAT, cursor='hand2'
+                      ).pack(side=tk.LEFT, padx=(0, 5))
 
-        tk.Button(btn_frame, text="❌ Отклонить",
-                  command=lambda: self.on_reject(self.worker),
-                  bg=self.config.accent_red, fg='white', font=(FONT_FAMILY, 10, 'bold'),
-                  padx=15, relief=tk.FLAT, cursor='hand2'
-                  ).pack(side=tk.LEFT, padx=(0, 5))
+            tk.Button(btn_frame, text="❌ Отклонить",
+                      command=lambda: self.on_reject(self.worker),
+                      bg=self.config.accent_red, fg='white', font=(FONT_FAMILY, 10, 'bold'),
+                      padx=15, relief=tk.FLAT, cursor='hand2'
+                      ).pack(side=tk.LEFT, padx=(0, 5))
 
         tk.Button(btn_frame, text="👁 Просмотр",
                   command=lambda: self.on_view(self.worker),

@@ -89,6 +89,22 @@ def feature_db(tmp_path):
 
 
 @pytest.fixture
+def api_client(feature_db, monkeypatch):
+    """Тестовый клиент API с сессией админа (спека 062)."""
+    import api_server
+
+    monkeypatch.setattr(api_server, 'ADMIN_LOGIN', 'root')
+    monkeypatch.setattr(api_server, 'ADMIN_PASSWORD', 'secret123')
+    client = api_server.app.test_client()
+    resp = client.post('/api/auth/login', json={
+        'login': 'root', 'password': 'secret123'
+    })
+    assert resp.status_code == 200, resp.get_json()
+    client.environ_base['HTTP_X_SESSION_TOKEN'] = resp.get_json()['session_token']
+    return client
+
+
+@pytest.fixture
 def worker_factory():
     """Фабрика минимальных данных анкеты для тестов."""
     def factory(worker_id: str = '00001', name: str = 'Иванов Иван Иванович',

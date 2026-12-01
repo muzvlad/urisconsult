@@ -8,6 +8,9 @@ import shutil
 from pathlib import Path
 import pytest
 
+# Тесты импортируют src.config, который требует явный адрес API.
+os.environ.setdefault('API_SERVER', 'http://localhost:56755')
+
 # Добавляем UI/ в путь чтобы 'from src.xxx import ...' работал
 ui_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(ui_dir))

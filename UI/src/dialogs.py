@@ -2,8 +2,9 @@
 Диалоговые окна: отклонение, уведомления, подтверждения.
 """
 from __future__ import annotations
+import shutil
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 from typing import Callable, Optional, List, Dict, Any
 from pathlib import Path
 
@@ -11,8 +12,8 @@ from src.config import (get_config, get_document_config, normalize_citizenship,
                         FONT_FAMILY, format_date, parse_user_date,
                         HR_STATUS_KEYS, HR_STATUS_LABELS, hr_status_style)
 from src.models import Worker
-from src.services import get_telegram_service
-from src.api_client import get_db_service as get_api_client
+from src.services import get_telegram_service, get_hr_doc_types, hr_attachment_entries
+from src.api_client import get_db_service as get_api_client, APIError
 from src.logging_config import get_logger, log_error, log_exception
 
 
@@ -163,12 +164,14 @@ class NotificationsWindow:
                  on_refresh: Callable[[], None],
                  on_accept: Callable[[Worker], None],
                  on_reject: Callable[[Worker], None],
-                 on_view: Callable[[Worker], None]):
+                 on_view: Callable[[Worker], None],
+                 editable: bool = True):
         self.parent = parent
         self.on_refresh = on_refresh
         self.on_accept = on_accept
         self.on_reject = on_reject
         self.on_view = on_view
+        self.editable = editable
         self.config = get_config()
         self.api = get_api_client()
 
@@ -255,7 +258,8 @@ class NotificationsWindow:
             self.scroll_frame, worker,
             on_accept=on_accept,
             on_reject=on_reject,
-            on_view=on_view
+            on_view=on_view,
+            editable=self.editable,
         ).pack(fill=tk.X, padx=10, pady=5)
 
     def _handle_accept(self, worker: Worker) -> None:
@@ -640,3 +644,277 @@ class LegalEntityDialog:
         value = self.entry.get().strip()
         self.dialog.destroy()
         self.on_save(value)
+
+
+# ─── Вход и пользователи (спека 062) ───
+
+class LoginDialog:
+    """Модальное окно входа: возвращает ответ API с токеном сессии."""
+
+    def __init__(self, parent: tk.Widget, api):
+        self.api = api
+        self.result: Dict[str, Any] = {}
+
+        self.window = tk.Toplevel(parent)
+        self.window.title("Вход в URIS Consult")
+        self.window.configure(bg='#f0f0f0')
+        self.window.transient(parent)
+        self.window.grab_set()
+        self.window.resizable(False, False)
+        self.window.protocol("WM_DELETE_WINDOW", self._close)
+        self.window.after(10, self._center_window)
+
+        tk.Frame(self.window, bg='#2c3e50', height=60).pack(fill=tk.X)
+        tk.Label(self.window, text="URIS Consult", font=(FONT_FAMILY, 16, 'bold'),
+                 bg='#2c3e50', fg='white').place(x=20, y=16)
+
+        form = tk.Frame(self.window, bg='#f0f0f0', padx=25, pady=20)
+        form.pack(fill=tk.BOTH, expand=True)
+        tk.Label(form, text="Логин:", bg='#f0f0f0', font=(FONT_FAMILY, 10)).pack(anchor=tk.W)
+        self.login_var = tk.StringVar()
+        tk.Entry(form, textvariable=self.login_var, font=(FONT_FAMILY, 11)).pack(
+            fill=tk.X, pady=(2, 10))
+        tk.Label(form, text="Пароль:", bg='#f0f0f0', font=(FONT_FAMILY, 10)).pack(anchor=tk.W)
+        self.password_var = tk.StringVar()
+        self.password_entry = tk.Entry(form, textvariable=self.password_var,
+                                       show='*', font=(FONT_FAMILY, 11))
+        self.password_entry.pack(fill=tk.X, pady=2)
+        self.password_entry.bind('<Return>', lambda _e: self._submit())
+        self.password_entry.focus_set()
+
+        buttons = tk.Frame(self.window, bg='#f0f0f0', pady=12)
+        buttons.pack(fill=tk.X)
+        tk.Button(buttons, text="Войти", command=self._submit,
+                  bg='#2c3e50', fg='white', font=(FONT_FAMILY, 10, 'bold'),
+                  padx=18, relief=tk.FLAT, cursor='hand2').pack()
+
+    def _center_window(self) -> None:
+        self.window.update_idletasks()
+        w, h = 360, 240
+        sw = self.window.winfo_screenwidth()
+        sh = self.window.winfo_screenheight()
+        self.window.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+
+    def show(self) -> dict:
+        """Показать окно и дождаться входа."""
+        self.window.wait_window()
+        return self.result
+
+    def _close(self) -> None:
+        self.result = {}
+        self.window.destroy()
+
+    def _submit(self) -> None:
+        login = self.login_var.get().strip()
+        password = self.password_var.get()
+        if not login or not password:
+            messagebox.showwarning("Внимание", "Введите логин и пароль",
+                                   parent=self.window)
+            return
+        try:
+            self.result = self.api.login(login, password)
+        except APIError as e:
+            messagebox.showerror("Ошибка входа", "Неверный логин или пароль",
+                                 parent=self.window)
+            self.password_var.set('')
+            self.password_entry.focus_set()
+            return
+        except Exception as e:
+            messagebox.showerror("Ошибка входа", f"Сервер недоступен: {e}",
+                                 parent=self.window)
+            return
+        self.window.destroy()
+
+
+class UsersDialog:
+    """Управление пользователями: только для роли администратора."""
+
+    def __init__(self, parent: tk.Widget, api):
+        self.parent = parent
+        self.api = api
+        self.config = get_config()
+
+        self.window = tk.Toplevel(parent)
+        self.window.title("Пользователи")
+        self.window.configure(bg='#f0f0f0')
+        self.window.transient(parent)
+        self.window.grab_set()
+        self.window.after(10, lambda: self._center_window(520, 420))
+        self._build_ui()
+        self._load()
+
+    def _center_window(self, w: int, h: int) -> None:
+        self.window.update_idletasks()
+        sw = self.window.winfo_screenwidth()
+        sh = self.window.winfo_screenheight()
+        self.window.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+
+    def _build_ui(self) -> None:
+        header = tk.Frame(self.window, bg='#2c3e50', pady=10)
+        header.pack(fill=tk.X)
+        tk.Label(header, text="Пользователи", font=(FONT_FAMILY, 14, 'bold'),
+                 bg='#2c3e50', fg='white').pack(side=tk.LEFT, padx=15)
+
+        self.listbox = tk.Listbox(self.window, font=(FONT_FAMILY, 10), height=8)
+        self.listbox.pack(fill=tk.BOTH, expand=True, padx=15, pady=(12, 5))
+
+        form = tk.LabelFrame(self.window, text="Новый пользователь", bg='#f0f0f0',
+                             font=(FONT_FAMILY, 10, 'bold'), padx=10, pady=8)
+        form.pack(fill=tk.X, padx=15, pady=5)
+        self.login_var = tk.StringVar()
+        self.password_var = tk.StringVar()
+        self.role_var = tk.StringVar(value='Специалист')
+        for label, var, is_password in (('Логин', self.login_var, False),
+                                        ('Пароль', self.password_var, True)):
+            row = tk.Frame(form, bg='#f0f0f0')
+            row.pack(fill=tk.X, pady=2)
+            tk.Label(row, text=f"{label}:", bg='#f0f0f0', width=8,
+                     anchor='w', font=(FONT_FAMILY, 10)).pack(side=tk.LEFT)
+            tk.Entry(row, textvariable=var, show='*' if is_password else '',
+                     font=(FONT_FAMILY, 10)).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        role_row = tk.Frame(form, bg='#f0f0f0')
+        role_row.pack(fill=tk.X, pady=2)
+        tk.Label(role_row, text="Роль:", bg='#f0f0f0', width=8,
+                 anchor='w', font=(FONT_FAMILY, 10)).pack(side=tk.LEFT)
+        ttk.Combobox(role_row, textvariable=self.role_var, state='readonly',
+                     values=['Специалист', 'Руководство'], width=16,
+                     font=(FONT_FAMILY, 10)).pack(side=tk.LEFT)
+
+        buttons = tk.Frame(self.window, bg='#f0f0f0', pady=10)
+        buttons.pack(fill=tk.X)
+        tk.Button(buttons, text="Добавить", command=self._add,
+                  bg=self.config.accent_green, fg='white', font=(FONT_FAMILY, 10, 'bold'),
+                  padx=14, relief=tk.FLAT).pack(side=tk.LEFT, padx=(15, 5))
+        tk.Button(buttons, text="Удалить", command=self._delete,
+                  bg=self.config.accent_red, fg='white', font=(FONT_FAMILY, 10, 'bold'),
+                  padx=14, relief=tk.FLAT).pack(side=tk.LEFT, padx=5)
+        tk.Button(buttons, text="Закрыть", command=self.window.destroy,
+                  bg=self.config.accent_gray, fg='white', font=(FONT_FAMILY, 10, 'bold'),
+                  padx=14, relief=tk.FLAT).pack(side=tk.RIGHT, padx=15)
+
+    def _load(self) -> None:
+        self.listbox.delete(0, tk.END)
+        self._users = self.api.list_users()
+        role_names = {'specialist': 'Специалист', 'manager': 'Руководство'}
+        for user in self._users:
+            role = role_names.get(user.get('role', ''), user.get('role', ''))
+            self.listbox.insert(tk.END,
+                                f"{user.get('login', '')} — {role} — {user.get('created_at', '')}")
+
+    def _add(self) -> None:
+        login = self.login_var.get().strip()
+        password = self.password_var.get()
+        role = 'specialist' if self.role_var.get() == 'Специалист' else 'manager'
+        if len(login) < 3 or len(password) < 8:
+            messagebox.showwarning("Внимание", "Логин от 3 символов, пароль от 8",
+                                   parent=self.window)
+            return
+        try:
+            if not self.api.create_user(login, password, role):
+                show_error(self.window, "Ошибка", "Не удалось добавить пользователя")
+                return
+        except APIError as e:
+            messagebox.showerror("Ошибка", e.message or "Не удалось добавить пользователя",
+                                 parent=self.window)
+            return
+        self.login_var.set('')
+        self.password_var.set('')
+        self._load()
+
+    def _delete(self) -> None:
+        selection = self.listbox.curselection()
+        if not selection:
+            show_warning(self.window, "Внимание", "Выберите пользователя")
+            return
+        user = self._users[selection[0]]
+        login = user.get('login', '')
+        if not ask_yes_no(self.window, "Удаление", f"Удалить пользователя {login}?"):
+            return
+        try:
+            self.api.delete_user(login)
+        except APIError as e:
+            messagebox.showerror("Ошибка", e.message or "Не удалось удалить пользователя",
+                                 parent=self.window)
+            return
+        self._load()
+
+
+# ─── Скрепка: HR-вложения карточки ───
+
+class HRAttachmentsMenu:
+    """Меню скрепки: открыть, скачать, добавить и удалить конкретный файл."""
+
+    def __init__(self, parent: tk.Widget, worker: Worker, api,
+                 doc_service, editable: bool, on_changed: Callable[[], None]):
+        self.worker = worker
+        self.api = api
+        self.doc_service = doc_service
+        self.on_changed = on_changed
+        self.menu = tk.Menu(parent, tearoff=0)
+
+        entries = hr_attachment_entries(api.get_documents(worker.id),
+                                        get_hr_doc_types(), editable)
+        if not entries:
+            self.menu.add_command(label="Нет вложений", state='disabled')
+        for label, action, value in entries:
+            self.menu.add_command(
+                label=label,
+                command=lambda a=action, v=value: self._run(a, v))
+        self.menu.add_separator()
+        self.menu.add_command(label="Закрыть", command=self.menu.grab_release)
+
+    def show(self, x: int, y: int) -> None:
+        """Показать меню у кнопки."""
+        try:
+            self.menu.tk_popup(x, y)
+        finally:
+            self.menu.grab_release()
+
+    def _run(self, action: str, value: str) -> None:
+        try:
+            if action == 'open':
+                path = self.api.download_file(self.worker.id, value)
+                if path:
+                    self.doc_service.open_file(path)
+                else:
+                    show_error(self.menu, "Ошибка", "Не удалось скачать файл")
+            elif action == 'download':
+                self._save_as(value)
+            elif action == 'add':
+                self._add(value)
+            elif action == 'delete':
+                self._delete(value)
+        except APIError as e:
+            show_error(self.menu, "Ошибка", e.message or str(e))
+        except Exception as e:
+            show_error(self.menu, "Ошибка", str(e))
+        finally:
+            if action in ('add', 'delete'):
+                self.on_changed()
+
+    def _save_as(self, filename: str) -> None:
+        path = self.api.download_file(self.worker.id, filename)
+        if not path:
+            show_error(self.menu, "Ошибка", "Не удалось скачать файл")
+            return
+        target = filedialog.asksaveasfilename(initialfile=filename,
+                                              title=f"Сохранить {filename}")
+        if target:
+            shutil.copy2(path, target)
+
+    def _add(self, doc_type: str) -> None:
+        file_path = filedialog.askopenfilename(
+            title=f"Добавить: {get_hr_doc_types().get(doc_type, doc_type)}",
+            filetypes=[("Изображения и PDF", "*.jpg *.jpeg *.png *.bmp *.gif *.pdf"),
+                       ("Все файлы", "*.*")])
+        if not file_path:
+            return
+        if not self.api.add_document(self.worker.id, doc_type, Path(file_path)):
+            show_error(self.menu, "Ошибка", "Не удалось добавить вложение")
+
+    def _delete(self, filename: str) -> None:
+        if not ask_yes_no(self.menu, "Удаление",
+                          f"Удалить вложение {filename}?\nЭто действие необратимо."):
+            return
+        if not self.api.delete_hr_document(self.worker.id, filename):
+            show_error(self.menu, "Ошибка", "Не удалось удалить вложение")

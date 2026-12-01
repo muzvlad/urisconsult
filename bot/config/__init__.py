@@ -35,6 +35,10 @@ API_PORT = int(os.getenv("API_PORT", "56755"))
 # Токен доступа к API. Пусто — API работает без авторизации (как раньше).
 API_TOKEN = os.getenv("API_TOKEN", "")
 
+# Админ UI: креды только из env, в БД не попадают.
+ADMIN_LOGIN = os.getenv("ADMIN_LOGIN", "")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+
 # Пути к папкам — приоритет сетевому серверу
 try:
     if NETWORK_SERVER and os.path.isdir(NETWORK_SERVER):
