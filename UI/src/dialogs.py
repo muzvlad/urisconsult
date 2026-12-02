@@ -806,8 +806,8 @@ class UsersDialog:
                      values=['Специалист', 'Руководство'], width=16,
                      font=(FONT_FAMILY, 10)).pack(side=tk.LEFT)
 
-        buttons = tk.Frame(self.window, bg='#f0f0f0', pady=14)
-        buttons.pack(fill=tk.X, padx=15)
+        buttons = tk.Frame(self.window, bg='#f0f0f0')
+        buttons.pack(fill=tk.X, padx=15, pady=(0, 18))
         
         btn_style = {
             'font': (FONT_FAMILY, 11, 'bold'),
