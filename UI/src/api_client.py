@@ -9,8 +9,9 @@ import os
 import urllib.request
 import urllib.error
 import urllib.parse
+import time
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Callable
 
 from src.models import Worker
 
@@ -45,11 +46,37 @@ class APIClient:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.session_token: str = ""
+        # Вызывается при ответе сервера 401/403: сессия истекла или вытеснена
+        # новым входом (политика — одна сессия на логин).
+        self.on_unauthorized: Optional[Callable[[int], None]] = None
         self._cache_dir = Path(os.path.expanduser("~")) / ".urisconsult_cache"
         self._cache_dir.mkdir(exist_ok=True)
 
-    def _open(self, req: urllib.request.Request, timeout: int = 10):
+    @staticmethod
+    def _request_timeout() -> float:
+        """Таймаут запроса из конфига; при ошибке — безопасное значение."""
+        try:
+            from src.config import get_config
+            return float(get_config().db_timeout)
+        except Exception:
+            return 10.0
+
+    def _notify_unauthorized(self, code: int) -> None:
+        """Сообщить приложению об истечении сессии (401/403)."""
+        if code not in (401, 403):
+            return
+        callback = self.on_unauthorized
+        if callback is None:
+            return
+        try:
+            callback(code)
+        except Exception:
+            logger.warning("on_unauthorized callback failed", exc_info=True)
+
+    def _open(self, req: urllib.request.Request, timeout: Optional[float] = None):
         """Открыть запрос с bootstrap-токеном и сессией пользователя."""
+        if timeout is None:
+            timeout = self._request_timeout()
         if self.token:
             req.add_header("X-API-Token", self.token)
         if self.session_token:
@@ -123,16 +150,26 @@ class APIClient:
         return bool(result.get("ok"))
 
     def _get(self, path: str) -> dict | list | None:
+        """GET с одним повтором при сетевой ошибке (операция идемпотентна)."""
         url = self.base_url + path
-        try:
-            req = urllib.request.Request(url)
-            with self._open(req) as resp:
-                return json.loads(resp.read().decode())
-        except urllib.error.HTTPError as e:
-            logger.warning("GET %s → %s", url, e.code)
-            raise APIError(e.code, _error_text(e)) from e
-        except Exception as e:
-            raise ConnectionError(f"Cannot reach server: {e}") from e
+        last_error: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(url)
+                with self._open(req) as resp:
+                    return json.loads(resp.read().decode())
+            except urllib.error.HTTPError as e:
+                logger.warning("GET %s → %s", url, e.code)
+                self._notify_unauthorized(e.code)
+                raise APIError(e.code, _error_text(e)) from e
+            except Exception as e:
+                last_error = e
+                if attempt == 0:
+                    logger.warning("GET %s failed (%s), retry", url, e)
+                    time.sleep(0.4)
+                    continue
+                raise ConnectionError(f"Cannot reach server: {e}") from e
+        raise ConnectionError(f"Cannot reach server: {last_error}")
 
     def _put(self, path: str, data: dict = None) -> dict:
         url = self.base_url + path
@@ -144,6 +181,7 @@ class APIClient:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as e:
             logger.warning("PUT %s → %s", url, e.code)
+            self._notify_unauthorized(e.code)
             raise APIError(e.code, _error_text(e)) from e
         except Exception as e:
             raise ConnectionError(f"Cannot reach server: {e}") from e
@@ -156,6 +194,7 @@ class APIClient:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as e:
             logger.warning("DELETE %s → %s", url, e.code)
+            self._notify_unauthorized(e.code)
             raise APIError(e.code, _error_text(e)) from e
         except Exception as e:
             raise ConnectionError(f"Cannot reach server: {e}") from e
@@ -170,6 +209,7 @@ class APIClient:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as e:
             logger.warning("POST %s → %s", url, e.code)
+            self._notify_unauthorized(e.code)
             raise APIError(e.code, _error_text(e)) from e
         except Exception as e:
             raise ConnectionError(f"Cannot reach server: {e}") from e

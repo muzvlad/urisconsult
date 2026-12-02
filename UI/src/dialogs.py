@@ -174,6 +174,8 @@ class NotificationsWindow:
         self.editable = editable
         self.config = get_config()
         self.api = get_api_client()
+        # Защита от двойного клика по «Принять»/«Отклонить»
+        self._busy = False
 
         self.window = tk.Toplevel(parent)
         self.window.title("Новые анкеты")
@@ -281,6 +283,12 @@ class NotificationsWindow:
 
     def _handle_accept(self, worker: Worker) -> None:
         """Обработка принятия анкеты."""
+        if self._busy:
+            messagebox.showwarning("Подождите",
+                                   "Операция уже выполняется — дождитесь окончания.",
+                                   parent=self.window)
+            return
+        self._busy = True
         try:
             if self.api.accept_worker(worker.id):
                 messagebox.showinfo("Готово", f"Анкета #{worker.id} принята!", parent=self.window)
@@ -294,9 +302,17 @@ class NotificationsWindow:
         except Exception as e:
             log_exception(f"Error accepting worker {worker.id}")
             messagebox.showerror("Ошибка", f"Ошибка: {e}", parent=self.window)
+        finally:
+            self._busy = False
 
     def _handle_reject(self, worker: Worker, reasons: List[str]) -> None:
         """Обработка отклонения анкеты — бот отправит уведомление через 60 сек."""
+        if self._busy:
+            messagebox.showwarning("Подождите",
+                                   "Операция уже выполняется — дождитесь окончания.",
+                                   parent=self.window)
+            return
+        self._busy = True
         try:
             if self.api.reject_worker(worker.id, reasons):
                 messagebox.showinfo("Готово",
@@ -313,6 +329,8 @@ class NotificationsWindow:
         except Exception as e:
             log_exception(f"Error rejecting worker {worker.id}")
             messagebox.showerror("Ошибка", f"Ошибка: {e}", parent=self.window)
+        finally:
+            self._busy = False
 
 
 # ─── Диалог подтверждения ───
@@ -343,7 +361,7 @@ class EditDialog:
     """Диалог редактирования всех полей сотрудника."""
 
     def __init__(self, parent: tk.Widget, worker: Worker,
-                 on_save: Callable[[Worker], None]):
+                 on_save: Callable[[Dict[str, str]], bool]):
         self.worker = worker
         self.on_save = on_save
         self.config = get_config()
@@ -436,12 +454,14 @@ class EditDialog:
                   ).pack(side=tk.RIGHT, padx=(5, 15))
 
     def _save(self) -> None:
-        """Сохранить изменения."""
-        for key, entry in self.entries.items():
-            setattr(self.worker, key, entry.get().strip())
+        """Сохранить изменения.
 
-        self.dialog.destroy()
-        self.on_save(self.worker)
+        Окно закрывается только после подтверждения сервера: при ошибке
+        введённые данные остаются на месте, их можно повторить.
+        """
+        values = {key: entry.get().strip() for key, entry in self.entries.items()}
+        if self.on_save(values):
+            self.dialog.destroy()
 
 
 # ─── Диалог добавления встречи ───
@@ -516,6 +536,8 @@ class MeetingDialog:
         self.note_text.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
 
     def _save(self) -> None:
+        if getattr(self, '_saving', False):
+            return  # защита от повторного клика «Сохранить»
         date_text = self.date_entry.get().strip()
         time_str = self.time_entry.get().strip()
         iso_date = parse_user_date(date_text)
@@ -536,6 +558,7 @@ class MeetingDialog:
             return
         date_value = f"{date_text} {time_str}"
         note = self.note_text.get("1.0", tk.END).strip()
+        self._saving = True
         try:
             if not self.api.add_meeting(self.worker.id, date_value, note):
                 messagebox.showerror("Ошибка", "Не удалось добавить встречу",
@@ -545,6 +568,8 @@ class MeetingDialog:
             self.on_added()
         except Exception as e:
             messagebox.showerror("Ошибка", f"Не удалось добавить встречу:\n{e}", parent=self.dialog)
+        finally:
+            self._saving = False
 
 # ─── Комментарий ───
 
@@ -552,7 +577,7 @@ class NoteDialog:
     """Диалог добавления/изменения комментария."""
 
     def __init__(self, parent: tk.Widget, worker: Worker,
-                 on_save: Callable[[str], None],
+                 on_save: Callable[[str], bool],
                  note: Optional[dict] = None):
         self.worker = worker
         self.on_save = on_save
@@ -606,8 +631,9 @@ class NoteDialog:
             messagebox.showwarning("Внимание", "Комментарий не может быть пустым",
                                    parent=self.dialog)
             return
-        self.dialog.destroy()
-        self.on_save(text)
+        # Окно закрывается только после подтверждения сервера
+        if self.on_save(text):
+            self.dialog.destroy()
 
 
 # ─── Юридическое лицо ───
@@ -616,7 +642,7 @@ class LegalEntityDialog:
     """Диалог изменения юридического лица."""
 
     def __init__(self, parent: tk.Widget, worker: Worker,
-                 on_save: Callable[[str], None]):
+                 on_save: Callable[[str], bool]):
         self.worker = worker
         self.on_save = on_save
         self.config = get_config()
@@ -661,8 +687,9 @@ class LegalEntityDialog:
 
     def _save(self) -> None:
         value = self.entry.get().strip()
-        self.dialog.destroy()
-        self.on_save(value)
+        # Окно закрывается только после подтверждения сервера
+        if self.on_save(value):
+            self.dialog.destroy()
 
 
 # ─── Вход и пользователи (спека 062) ───

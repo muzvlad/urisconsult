@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 import sys
+import copy
 import logging
 import threading
 import tkinter as tk
@@ -681,20 +682,23 @@ class DBViewerApp:
         """Принять анкету."""
         if not self._require_edit():
             return
-        try:
-            if self.api.accept_worker(worker.id):
-                show_info(self.root, "Готово", f"Анкета #{worker.id} принята!")
-                self._refresh_pending_count()
-                self._refresh_current_worker()
-                log_info(f"Worker {worker.id} accepted")
-            else:
-                show_error(self.root, "Ошибка", "Не удалось обновить статус")
-        except ConnectionError as e:
-            log_error(f"Accept error: server unavailable — {e}")
-            show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-        except Exception as e:
-            log_error(f"Error accepting worker {worker.id}: {e}", exc_info=True)
-            show_error(self.root, "Ошибка", f"Ошибка: {e}")
+        with self._mutation() as allowed:
+            if not allowed:
+                return
+            try:
+                if self.api.accept_worker(worker.id):
+                    show_info(self.root, "Готово", f"Анкета #{worker.id} принята!")
+                    self._refresh_pending_count()
+                    self._refresh_current_worker()
+                    log_info(f"Worker {worker.id} accepted")
+                else:
+                    show_error(self.root, "Ошибка", "Не удалось обновить статус")
+            except ConnectionError as e:
+                log_error(f"Accept error: server unavailable — {e}")
+                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+            except Exception as e:
+                log_error(f"Error accepting worker {worker.id}: {e}", exc_info=True)
+                show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
     def _reject_worker(self, worker: Worker) -> None:
         """Отклонить анкету — открыть диалог выбора полей."""
@@ -705,22 +709,25 @@ class DBViewerApp:
 
     def _handle_reject(self, worker: Worker, reasons: List[Dict[str, str]]) -> None:
         """Обработка отклонения — бот отправит уведомление через 60 сек."""
-        try:
-            if self.api.reject_worker(worker.id, reasons):
-                show_info(self.root, "Готово",
-                          f"Анкета #{worker.id} отклонена.\n"
-                          f"Клиент получит уведомление в Telegram.")
-                self._refresh_pending_count()
-                self._refresh_current_worker()
-                log_info(f"Worker {worker.id} rejected with reasons: {reasons}")
-            else:
-                show_error(self.root, "Ошибка", "Не удалось обновить статус")
-        except ConnectionError as e:
-            log_error(f"Reject error: server unavailable — {e}")
-            show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-        except Exception as e:
-            log_error(f"Error rejecting worker {worker.id}: {e}", exc_info=True)
-            show_error(self.root, "Ошибка", f"Ошибка: {e}")
+        with self._mutation() as allowed:
+            if not allowed:
+                return
+            try:
+                if self.api.reject_worker(worker.id, reasons):
+                    show_info(self.root, "Готово",
+                              f"Анкета #{worker.id} отклонена.\n"
+                              f"Клиент получит уведомление в Telegram.")
+                    self._refresh_pending_count()
+                    self._refresh_current_worker()
+                    log_info(f"Worker {worker.id} rejected with reasons: {reasons}")
+                else:
+                    show_error(self.root, "Ошибка", "Не удалось обновить статус")
+            except ConnectionError as e:
+                log_error(f"Reject error: server unavailable — {e}")
+                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+            except Exception as e:
+                log_error(f"Error rejecting worker {worker.id}: {e}", exc_info=True)
+                show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
     def _edit_worker(self, worker: Worker) -> None:
         """Открыть диалог редактирования сотрудника."""
@@ -728,20 +735,33 @@ class DBViewerApp:
             return
         from src.dialogs import EditDialog
 
-        def on_save(updated: Worker):
-            try:
-                if self.api.update_worker(updated):
-                    show_info(self.root, "Готово", f"Анкета #{updated.id} обновлена!")
-                    self._refresh_current_worker()
-                    self._refresh_pending_count()
-                    log_info(f"Worker {updated.id} updated")
-                else:
+        def on_save(values: Dict[str, str]) -> bool:
+            """Сохранить изменения. True — данные сохранены, диалог закроется."""
+            with self._mutation() as allowed:
+                if not allowed:
+                    return False
+                try:
+                    payload = copy.copy(worker)
+                    for key, value in values.items():
+                        setattr(payload, key, value)
+                    if self.api.update_worker(payload):
+                        # Модель меняется только после подтверждения сервера
+                        for key, value in values.items():
+                            setattr(worker, key, value)
+                        show_info(self.root, "Готово", f"Анкета #{worker.id} обновлена!")
+                        self._refresh_current_worker()
+                        self._refresh_pending_count()
+                        log_info(f"Worker {worker.id} updated")
+                        return True
                     show_error(self.root, "Ошибка", "Не удалось обновить запись")
-            except ConnectionError as e:
-                show_error(self.root, "Ошибка", f"Сервер недоступен ({self.api.base_url}).\n{e}")
-            except Exception as e:
-                log_error(f"Error updating worker {updated.id}: {e}", exc_info=True)
-                show_error(self.root, "Ошибка", f"Ошибка: {e}")
+                    return False
+                except ConnectionError as e:
+                    show_error(self.root, "Ошибка", f"Сервер недоступен ({self.api.base_url}).\n{e}")
+                    return False
+                except Exception as e:
+                    log_error(f"Error updating worker {worker.id}: {e}", exc_info=True)
+                    show_error(self.root, "Ошибка", f"Ошибка: {e}")
+                    return False
 
         EditDialog(self.root, worker, on_save)
 
@@ -752,60 +772,73 @@ class DBViewerApp:
         if not ask_yes_no(self.root, "Архив",
                           f"Убрать анкету #{worker.id} — {worker.name} в архив?"):
             return
-        try:
-            if self.api.archive_worker(worker.id):
-                show_info(self.root, "Готово", f"Анкета #{worker.id} в архиве.")
-                self.current_worker = None
-                self._refresh_current_list()
-                self._refresh_pending_count()
-                self._clear_details()
-            else:
-                show_error(self.root, "Ошибка", "Не удалось архивировать запись")
-        except ConnectionError as e:
-            log_error(f"Archive error: server unavailable — {e}")
-            show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-        except Exception as e:
-            log_error(f"Error archiving worker {worker.id}: {e}", exc_info=True)
-            show_error(self.root, "Ошибка", f"Ошибка: {e}")
+        with self._mutation() as allowed:
+            if not allowed:
+                return
+            try:
+                if self.api.archive_worker(worker.id):
+                    show_info(self.root, "Готово", f"Анкета #{worker.id} в архиве.")
+                    self.current_worker = None
+                    self._refresh_current_list()
+                    self._refresh_pending_count()
+                    self._clear_details()
+                else:
+                    show_error(self.root, "Ошибка", "Не удалось архивировать запись")
+            except ConnectionError as e:
+                log_error(f"Archive error: server unavailable — {e}")
+                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+            except Exception as e:
+                log_error(f"Error archiving worker {worker.id}: {e}", exc_info=True)
+                show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
     def _unarchive_worker(self, worker: Worker) -> None:
         """Вернуть анкету из архива."""
         if not self._require_edit():
             return
-        try:
-            if self.api.unarchive_worker(worker.id):
-                show_info(self.root, "Готово", f"Анкета #{worker.id} возвращена из архива.")
-                self.current_worker = None
-                self._refresh_current_list()
-                self._refresh_pending_count()
-                self._clear_details()
-            else:
-                show_error(self.root, "Ошибка", "Не удалось вернуть запись из архива")
-        except ConnectionError as e:
-            log_error(f"Unarchive error: server unavailable — {e}")
-            show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-        except Exception as e:
-            log_error(f"Error unarchiving worker {worker.id}: {e}", exc_info=True)
-            show_error(self.root, "Ошибка", f"Ошибка: {e}")
+        with self._mutation() as allowed:
+            if not allowed:
+                return
+            try:
+                if self.api.unarchive_worker(worker.id):
+                    show_info(self.root, "Готово", f"Анкета #{worker.id} возвращена из архива.")
+                    self.current_worker = None
+                    self._refresh_current_list()
+                    self._refresh_pending_count()
+                    self._clear_details()
+                else:
+                    show_error(self.root, "Ошибка", "Не удалось вернуть запись из архива")
+            except ConnectionError as e:
+                log_error(f"Unarchive error: server unavailable — {e}")
+                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+            except Exception as e:
+                log_error(f"Error unarchiving worker {worker.id}: {e}", exc_info=True)
+                show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
     def _edit_legal_entity(self, worker: Worker) -> None:
         """Изменить юр. лицо отдельным запросом."""
         if not self._require_edit():
             return
 
-        def on_save(value: str) -> None:
-            try:
-                if self.api.set_legal_entity(worker.id, value):
-                    log_info(f"Worker {worker.id} legal entity updated")
-                    self._refresh_current_worker()
-                else:
+        def on_save(value: str) -> bool:
+            """True — сохранено, диалог закроется."""
+            with self._mutation() as allowed:
+                if not allowed:
+                    return False
+                try:
+                    if self.api.set_legal_entity(worker.id, value):
+                        log_info(f"Worker {worker.id} legal entity updated")
+                        self._refresh_current_worker()
+                        return True
                     show_error(self.root, "Ошибка", "Не удалось сохранить юр. лицо")
-            except ConnectionError as e:
-                log_error(f"Legal entity error: server unavailable — {e}")
-                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-            except Exception as e:
-                log_error(f"Error setting legal entity {worker.id}: {e}", exc_info=True)
-                show_error(self.root, "Ошибка", f"Ошибка: {e}")
+                    return False
+                except ConnectionError as e:
+                    log_error(f"Legal entity error: server unavailable — {e}")
+                    show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+                    return False
+                except Exception as e:
+                    log_error(f"Error setting legal entity {worker.id}: {e}", exc_info=True)
+                    show_error(self.root, "Ошибка", f"Ошибка: {e}")
+                    return False
 
         LegalEntityDialog(self.root, worker, on_save)
 
@@ -814,22 +847,29 @@ class DBViewerApp:
         if not self._require_edit():
             return
 
-        def on_save(text: str) -> None:
-            try:
-                if note:
-                    ok = self.api.update_note(worker.id, note['id'], text)
-                else:
-                    ok = self.api.add_note(worker.id, text)
-                if ok:
-                    self._refresh_current_worker()
-                else:
+        def on_save(text: str) -> bool:
+            """True — сохранено, диалог закроется."""
+            with self._mutation() as allowed:
+                if not allowed:
+                    return False
+                try:
+                    if note:
+                        ok = self.api.update_note(worker.id, note['id'], text)
+                    else:
+                        ok = self.api.add_note(worker.id, text)
+                    if ok:
+                        self._refresh_current_worker()
+                        return True
                     show_error(self.root, "Ошибка", "Комментарий не сохранён")
-            except ConnectionError as e:
-                log_error(f"Save note error: server unavailable — {e}")
-                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-            except Exception as e:
-                log_error(f"Error saving note {worker.id}: {e}", exc_info=True)
-                show_error(self.root, "Ошибка", f"Ошибка: {e}")
+                    return False
+                except ConnectionError as e:
+                    log_error(f"Save note error: server unavailable — {e}")
+                    show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+                    return False
+                except Exception as e:
+                    log_error(f"Error saving note {worker.id}: {e}", exc_info=True)
+                    show_error(self.root, "Ошибка", f"Ошибка: {e}")
+                    return False
 
         NoteDialog(self.root, worker, on_save, note=note)
 
@@ -839,17 +879,20 @@ class DBViewerApp:
             return
         if not ask_yes_no(self.root, "Удаление", "Удалить комментарий?"):
             return
-        try:
-            if self.api.delete_note(worker.id, note['id']):
-                self._refresh_current_worker()
-            else:
-                show_error(self.root, "Ошибка", "Не удалось удалить комментарий")
-        except ConnectionError as e:
-            log_error(f"Delete note error: server unavailable — {e}")
-            show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-        except Exception as e:
-            log_error(f"Error deleting note {note.get('id')}: {e}", exc_info=True)
-            show_error(self.root, "Ошибка", f"Ошибка: {e}")
+        with self._mutation() as allowed:
+            if not allowed:
+                return
+            try:
+                if self.api.delete_note(worker.id, note['id']):
+                    self._refresh_current_worker()
+                else:
+                    show_error(self.root, "Ошибка", "Не удалось удалить комментарий")
+            except ConnectionError as e:
+                log_error(f"Delete note error: server unavailable — {e}")
+                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+            except Exception as e:
+                log_error(f"Error deleting note {note.get('id')}: {e}", exc_info=True)
+                show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
     def _clear_details(self) -> None:
         """Очистить правую панель."""
@@ -869,22 +912,25 @@ class DBViewerApp:
                           f"Это действие необратимо!"):
             return
 
-        try:
-            if self.api.delete_worker(worker.id):
-                show_info(self.root, "Готово", f"Анкета #{worker.id} удалена!")
-                self.current_worker = None
-                self._refresh_current_list()
-                self._refresh_pending_count()
-                self._clear_details()
-                log_info(f"Worker {worker.id} deleted")
-            else:
-                show_error(self.root, "Ошибка", "Не удалось удалить запись")
-        except ConnectionError as e:
-            log_error(f"Delete worker error: server unavailable — {e}")
-            show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-        except Exception as e:
-            log_error(f"Error deleting worker {worker.id}: {e}", exc_info=True)
-            show_error(self.root, "Ошибка", f"Ошибка: {e}")
+        with self._mutation() as allowed:
+            if not allowed:
+                return
+            try:
+                if self.api.delete_worker(worker.id):
+                    show_info(self.root, "Готово", f"Анкета #{worker.id} удалена!")
+                    self.current_worker = None
+                    self._refresh_current_list()
+                    self._refresh_pending_count()
+                    self._clear_details()
+                    log_info(f"Worker {worker.id} deleted")
+                else:
+                    show_error(self.root, "Ошибка", "Не удалось удалить запись")
+            except ConnectionError as e:
+                log_error(f"Delete worker error: server unavailable — {e}")
+                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+            except Exception as e:
+                log_error(f"Error deleting worker {worker.id}: {e}", exc_info=True)
+                show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
     def _replace_document(self, worker: Worker, doc: DocumentInfo) -> None:
         """Перезалить документ анкеты из UI."""
@@ -901,18 +947,21 @@ class DBViewerApp:
             return
 
         path = Path(file_path)
-        try:
-            if self.doc_service.replace_document(worker, doc.doc_type, doc.filename, path):
-                log_info(f"Document {doc.doc_type} replaced for worker {worker.id}")
-                self._refresh_current_worker()
-            else:
-                show_error(self.root, "Ошибка", "Не удалось заменить документ")
-        except ConnectionError as e:
-            log_error(f"Replace document error: server unavailable — {e}")
-            show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-        except Exception as e:
-            log_error(f"Error replacing document {doc.doc_type}: {e}", exc_info=True)
-            show_error(self.root, "Ошибка", f"Ошибка: {e}")
+        with self._mutation() as allowed:
+            if not allowed:
+                return
+            try:
+                if self.doc_service.replace_document(worker, doc.doc_type, doc.filename, path):
+                    log_info(f"Document {doc.doc_type} replaced for worker {worker.id}")
+                    self._refresh_current_worker()
+                else:
+                    show_error(self.root, "Ошибка", "Не удалось заменить документ")
+            except ConnectionError as e:
+                log_error(f"Replace document error: server unavailable — {e}")
+                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+            except Exception as e:
+                log_error(f"Error replacing document {doc.doc_type}: {e}", exc_info=True)
+                show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
     def _refresh_current_worker(self) -> None:
         """Обновить отображение текущего сотрудника."""
@@ -982,18 +1031,21 @@ class DBViewerApp:
                                  "Укажите дату в формате дд.мм.гггг")
                     return
                 date_value = date_text
-            try:
-                if self.api.set_hr_status(worker.id, key, date_value):
-                    log_info(f"Worker {worker.id} HR status -> {key}")
-                    self._refresh_current_worker()
-                else:
-                    show_error(self.root, "Ошибка", "Не удалось сохранить HR-статус")
-            except ConnectionError as e:
-                log_error(f"HR status error: server unavailable — {e}")
-                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-            except Exception as e:
-                log_error(f"Error setting HR status {worker.id}: {e}", exc_info=True)
-                show_error(self.root, "Ошибка", f"Ошибка: {e}")
+            with self._mutation() as allowed:
+                if not allowed:
+                    return
+                try:
+                    if self.api.set_hr_status(worker.id, key, date_value):
+                        log_info(f"Worker {worker.id} HR status -> {key}")
+                        self._refresh_current_worker()
+                    else:
+                        show_error(self.root, "Ошибка", "Не удалось сохранить HR-статус")
+                except ConnectionError as e:
+                    log_error(f"HR status error: server unavailable — {e}")
+                    show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+                except Exception as e:
+                    log_error(f"Error setting HR status {worker.id}: {e}", exc_info=True)
+                    show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
         combo.bind('<<ComboboxSelected>>', refresh_style)
 
@@ -1020,18 +1072,21 @@ class DBViewerApp:
 
         def save_docs() -> None:
             value = '1' if docs_var.get() else '0'
-            try:
-                if self.api.set_documents_signed(worker.id, value):
-                    log_info(f"Worker {worker.id} documents_signed -> {value}")
-                    self._refresh_current_worker()
-                else:
-                    show_error(self.root, "Ошибка", "Не удалось сохранить")
-            except ConnectionError as e:
-                log_error(f"Documents signed error: server unavailable — {e}")
-                show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
-            except Exception as e:
-                log_error(f"Error saving documents signed {worker.id}: {e}", exc_info=True)
-                show_error(self.root, "Ошибка", f"Ошибка: {e}")
+            with self._mutation() as allowed:
+                if not allowed:
+                    return
+                try:
+                    if self.api.set_documents_signed(worker.id, value):
+                        log_info(f"Worker {worker.id} documents_signed -> {value}")
+                        self._refresh_current_worker()
+                    else:
+                        show_error(self.root, "Ошибка", "Не удалось сохранить")
+                except ConnectionError as e:
+                    log_error(f"Documents signed error: server unavailable — {e}")
+                    show_error(self.root, "Ошибка", "Сервер недоступен. Проверьте подключение.")
+                except Exception as e:
+                    log_error(f"Error saving documents signed {worker.id}: {e}", exc_info=True)
+                    show_error(self.root, "Ошибка", f"Ошибка: {e}")
 
         if self.actions['edit']:
             tk.Button(docs_row, text="Сохранить", command=save_docs,
@@ -1547,6 +1602,8 @@ def main(root=None, splash=None, user=None, api=None) -> None:
             for widget in root.winfo_children():
                 widget.destroy()
             user = None
+            if app.session_expired:
+                diagnostic_log("Сессия истекла — показываем окно входа")
 
     except Exception as e:
         diagnostic_log(f"ОШИБКА: {e}")
