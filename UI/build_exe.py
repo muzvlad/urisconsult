@@ -79,6 +79,61 @@ def _find_locked_files(root: Path) -> None:
             except OSError as e:
                 print(f"       [LOCKED] {item.relative_to(root)}: {e}")
 
+    # Проверить, не заблокирована ли сама папка
+    try:
+        os.rename(str(root), str(root))
+    except OSError as e:
+        print(f"       [LOCKED] сама папка {root.name}: {e}")
+
+
+def _who_locks_folder(root: Path) -> list[str]:
+    """Вернуть список строк: PID имя_процесса — что держит папку/файлы (Windows)."""
+    if os.name != 'nt':
+        return []
+    lockers = []
+    try:
+        # Пробуем через handle.exe (Sysinternals), если есть в PATH
+        where = shutil.which('handle')
+        if where:
+            result = subprocess.run(
+                [where, '-p', str(root)],
+                capture_output=True, text=True, encoding='cp866', errors='replace', timeout=15
+            )
+            for line in result.stdout.splitlines():
+                if str(root) in line:
+                    lockers.append(line.strip())
+            if lockers:
+                return lockers
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    # Фоллбек: PowerShell Get-Process + Get-Handle (есть в Windows 10+)
+    try:
+        ps_script = f'''
+$path = "{str(root).replace('\\', '\\\\')}"
+Get-Process | ForEach-Object {{
+    $proc = $_
+    try {{
+        $handles = Get-Handle -ProcessId $proc.Id -ErrorAction SilentlyContinue 2>$null | Where-Object {{ $_.Path -like "*$path*" }}
+        if ($handles) {{
+            Write-Host "PID $($proc.Id)  $($proc.ProcessName)"
+            $handles | ForEach-Object {{ Write-Host "    $($_.Type)  $($_.Path)" }}
+        }}
+    }} catch {{}}
+}}
+'''
+        result = subprocess.run(
+            ['powershell', '-NoProfile', '-Command', ps_script],
+            capture_output=True, text=True, encoding='cp866', errors='replace', timeout=30
+        )
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if line:
+                lockers.append(line)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return lockers
+
 
 def _delete_tree_item_by_item(root: Path) -> bool:
     """Пытаться удалить файлы и папки по одному, пропуская заблокированные."""
@@ -157,12 +212,22 @@ def stop_running_exe(exe_path: Path | None = None) -> bool:
 
 def prepare_build() -> bool:
     """Освободить dist/build. False — файлы заняты и закрыть их не удалось."""
-    for attempt in range(3):
+    for attempt in range(5):  # больше попыток
         if clean_build_dirs():
             return True
-        if attempt == 0 and stop_running_exe():
-            continue
-        time.sleep(1.0)
+        if attempt == 0:
+            # Попробовать закрыть наш EXE
+            if stop_running_exe():
+                continue
+        # Показать, кто держит папку
+        lockers = _who_locks_folder(BASE_DIR / 'dist')
+        if lockers:
+            print(f"[INFO] Папку dist держат:")
+            for line in lockers:
+                print(f"       {line}")
+        else:
+            print(f"[INFO] Попытка {attempt + 1}/5: папка dist занята (нет PID в tasklist/handle)")
+        time.sleep(2.0)  # больше пауза — дать антивирусу/индексатору отпустить
 
     # Последняя попытка: переименовать занятую папку dist в dist.old.<timestamp>
     dist = BASE_DIR / 'dist'
@@ -171,7 +236,6 @@ def prepare_build() -> bool:
         try:
             dist.rename(old_name)
             print(f"[INFO] Папка dist переименована в {old_name.name} — PyInstaller создаст новую.")
-            # Попробовать почистить build тоже
             build = BASE_DIR / 'build'
             if build.exists():
                 try:
@@ -182,10 +246,9 @@ def prepare_build() -> bool:
         except OSError as e:
             print(f"[WARN] Не удалось переименовать dist: {e}")
 
-    print("[ERROR] Не удалось очистить папку dist.")
-    print(f"        Закройте {EXE_NAME}.exe (в том числе в трее), "
-          "проверьте антивирус и повторите сборку.")
-    return False
+    # Фоллбек: собрать в временную папку
+    print("[INFO] Пробую собрать во временную директорию...")
+    return False  # вызовет фоллбек в create_executable
 
 
 def write_version_from_changelog() -> str:
@@ -305,40 +368,43 @@ def remove_api_secret(target: str | None = None) -> None:
         pass
 
 
-def create_executable() -> bool:
-    """Создание полностью автономного exe файла."""
+def create_executable(dist_dir: Path | None = None) -> bool:
+    """Создание полностью автономного exe файла.
+
+    Если dist_dir задан — собирать туда (фоллбек), иначе в BASE_DIR/dist.
+    """
     if not install_pyinstaller():
         return False
 
     try:
-        # Определяем пути
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        project_root = os.path.dirname(base_dir)  # корень проекта (на уровень выше UI/)
-        src_dir = os.path.join(base_dir, 'src')
-        bot_config_dir = os.path.join(project_root, 'bot', 'config')
-        fonts_dir = os.path.join(base_dir, 'assets', 'fonts')
-        icon_ico_path = os.path.join(base_dir, 'icon.ico')
-        icon_png_path = os.path.join(base_dir, 'icon.png')
-        db_viewer = os.path.join(base_dir, 'db_viewer.py')
+        base_dir = BASE_DIR
+        project_root = base_dir.parent
+        src_dir = base_dir / 'src'
+        bot_config_dir = project_root / 'bot' / 'config'
+        fonts_dir = base_dir / 'assets' / 'fonts'
+        icon_ico_path = base_dir / 'icon.ico'
+        icon_png_path = base_dir / 'icon.png'
+        db_viewer = base_dir / 'db_viewer.py'
 
-        # Команда для создания exe
+        target_dist = Path(dist_dir) if dist_dir else base_dir / 'dist'
+
         cmd = [
             sys.executable, '-m', 'PyInstaller',
-            '--onefile',              # Один exe файл
-            '--windowed',             # Без консоли (GUI приложение)
-            '--name=[Search]Driver',  # Имя exe файла
-            f'--icon={icon_ico_path}',  # Иконка EXE-файла и окна
-            '--noconfirm',            # Не спрашивать подтверждение
-            '--clean',                # Очистить перед сборкой
-            # Добавляем src, bot/config, шрифты и иконки как data (внутрь single EXE)
+            '--onefile',
+            '--windowed',
+            '--name=[Search]Driver',
+            f'--icon={icon_ico_path}',
+            '--noconfirm',
+            '--clean',
+            f'--distpath={target_dist}',
+            f'--workpath={base_dir / "build"}',
+            f'--specpath={base_dir}',
             f'--add-data={src_dir}{os.pathsep}src',
             f'--add-data={bot_config_dir}{os.pathsep}bot_config',
             f'--add-data={fonts_dir}{os.pathsep}fonts',
             f'--add-data={icon_ico_path}{os.pathsep}.',
             f'--add-data={icon_png_path}{os.pathsep}.',
-            # Пути для поиска пакетов
             f'--paths={project_root}',
-            # Скрытые импорты для надежности
             '--hidden-import=tkinter',
             '--hidden-import=PIL',
             '--hidden-import=PIL.Image',
@@ -367,25 +433,25 @@ def create_executable() -> bool:
             '--hidden-import=src.dialogs',
             '--hidden-import=src.main',
             '--hidden-import=src.logging_config',
-            # documents.py грузится через importlib — shared не виден статически
             '--hidden-import=shared',
             '--hidden-import=fitz',
             '--hidden-import=openpyxl',
             '--hidden-import=et_xmlfile',
-            db_viewer
+            str(db_viewer)
         ]
 
         print("\n" + "=" * 50)
         print("Creating executable...")
         print("=" * 50)
+        print(f"Dist path: {target_dist}")
         print("Command:", ' '.join(cmd))
 
         result = subprocess.run(cmd, cwd=base_dir, encoding='utf-8', errors='replace')
 
         if result.returncode == 0:
-            exe_path = os.path.join(base_dir, 'dist', '[Search]Driver.exe')
-            if os.path.exists(exe_path):
-                size_mb = os.path.getsize(exe_path) / 1024 / 1024
+            exe_path = target_dist / '[Search]Driver.exe'
+            if exe_path.exists():
+                size_mb = exe_path.stat().st_size / 1024 / 1024
                 print(f"\nExecutable created successfully!")
                 print(f"Path: {exe_path}")
                 print(f"Size: {size_mb:.1f} MB")
@@ -414,10 +480,8 @@ def main():
     app_version = write_version_from_changelog()
     print(f"Сборка версии: {app_version}")
 
-    # Закрыть запущенный EXE и очистить папки перед сборкой
-    if not prepare_build():
-        input("\nPress Enter to exit...")
-        return
+    # Подготовить папки: закрыть наш EXE, почистить dist/build
+    prepared = prepare_build()
 
     token, source = read_build_api_token()
     if token:
@@ -437,12 +501,32 @@ def main():
 
     try:
         write_api_secret(token, server)
-        if create_executable():
-            print("\nDone! Application built to exe file.")
-            print("File is in 'dist' folder")
+
+        if prepared:
+            # Обычная сборка в BASE_DIR/dist
+            if create_executable():
+                print("\nDone! Application built to exe file.")
+                print("File is in 'dist' folder")
+            else:
+                print("\nError creating exe file.")
         else:
-            print("\nError creating exe file.")
-            print("Check messages above for diagnostics.")
+            # Фоллбек: собрать во временную папку
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix='uris_build_') as tmp:
+                tmp_dist = Path(tmp) / 'dist'
+                print(f"[INFO] Обычная dist недоступна — собираю во временную папку: {tmp_dist}")
+                if create_executable(dist_dir=tmp_dist):
+                    exe_src = tmp_dist / '[Search]Driver.exe'
+                    target = BASE_DIR / 'dist' / '[Search]Driver.exe'
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(exe_src, target)
+                    size_mb = target.stat().st_size / 1024 / 1024
+                    print(f"\nExecutable created successfully (via temp)!")
+                    print(f"Path: {target}")
+                    print(f"Size: {size_mb:.1f} MB")
+                else:
+                    print("\nError creating exe file even in temp directory.")
+
     finally:
         remove_api_secret()
 

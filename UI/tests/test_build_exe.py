@@ -164,10 +164,12 @@ class TestPrepareBuild:
         monkeypatch.setattr(build_exe, "clean_build_dirs", lambda: True)
         assert build_exe.prepare_build() is True
 
-    def test_prepare_build_fails_when_locked(self, monkeypatch):
+    def test_prepare_build_fails_when_locked(self, monkeypatch, tmp_path):
         monkeypatch.setattr(build_exe, "clean_build_dirs", lambda: False)
         monkeypatch.setattr(build_exe, "stop_running_exe", lambda: True)
         monkeypatch.setattr(build_exe.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(build_exe, "BASE_DIR", tmp_path)
+        # dist не существует — rename не сработает
         assert build_exe.prepare_build() is False
 
     def test_clean_build_dirs_reports_locked_file(self, tmp_path, monkeypatch):
