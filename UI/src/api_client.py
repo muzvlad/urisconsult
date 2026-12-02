@@ -48,13 +48,42 @@ class APIClient:
         self._cache_dir = Path(os.path.expanduser("~")) / ".urisconsult_cache"
         self._cache_dir.mkdir(exist_ok=True)
 
-    def _open(self, req: urllib.request.Request, timeout: int = 30):
+    def _open(self, req: urllib.request.Request, timeout: int = 10):
         """Открыть запрос с bootstrap-токеном и сессией пользователя."""
         if self.token:
             req.add_header("X-API-Token", self.token)
         if self.session_token:
             req.add_header("X-Session-Token", self.session_token)
-        return urllib.request.urlopen(req, timeout=timeout)
+        
+        # Логируем запрос для диагностики
+        try:
+            from src.logging_config import diagnostic_log
+            diagnostic_log(f"API REQUEST {req.get_method()} {req.full_url}")
+        except Exception:
+            pass
+        
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+            try:
+                from src.logging_config import diagnostic_log
+                diagnostic_log(f"API RESPONSE {resp.status}")
+            except Exception:
+                pass
+            return resp
+        except urllib.error.HTTPError as e:
+            try:
+                from src.logging_config import diagnostic_log
+                diagnostic_log(f"API HTTP ERROR {e.code}: {e.reason}")
+            except Exception:
+                pass
+            raise
+        except Exception as e:
+            try:
+                from src.logging_config import diagnostic_log
+                diagnostic_log(f"API CONNECTION ERROR: {e}")
+            except Exception:
+                pass
+            raise
 
     # ── Аутентификация и пользователи ──
 
