@@ -249,13 +249,22 @@ def ensure_dirs(base_dir=None, network_server=None) -> None:
     """Создать рабочие папки: локальные и, если задано, на сетевой шаре."""
     base = Path(base_dir or BASE_DIR)
     (base / "Users" / "docs").mkdir(parents=True, exist_ok=True)
-    if network_server and Path(network_server).is_dir():
-        try:
-            (Path(network_server) / "bot" / "Users" / "docs").mkdir(
-                parents=True, exist_ok=True
-            )
-        except OSError:
-            pass
+    if not network_server:
+        return
+    try:
+        available = Path(network_server).is_dir()
+    except OSError:
+        # Шара недоступна (нет сети, неверные учётные данные) — это не ошибка
+        # установки: бот сам откатится на локальную bot/Users.
+        return
+    if not available:
+        return
+    try:
+        (Path(network_server) / "bot" / "Users" / "docs").mkdir(
+            parents=True, exist_ok=True
+        )
+    except OSError:
+        pass
 
 
 def main(argv=None) -> int:
@@ -295,7 +304,7 @@ def main(argv=None) -> int:
         created, warnings = ensure_env()
         env_values = read_env()
         ensure_dirs(network_server=env_values.get("NETWORK_SERVER", ""))
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         print(f"ОШИБКА: {exc}")
         return 1
 

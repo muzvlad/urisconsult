@@ -302,7 +302,7 @@ HR-типы не входят в `DOC_FLOWS` — бот их не запраши
 - Rate limiting: 5 сообщений / 10 секунд (фото и документы не учитываются)
 - API: Flask, порт 56755 (`API_PORT`), фоновый поток
 - Зависимости: aiogram, aiohttp, aiosqlite, Flask, python-dotenv, pydantic, Pillow
-- Тесты: 246 в `docs_project/tests` и `bot/tests`
+- Тесты: 247 в `docs_project/tests` и `bot/tests`
 
 ## Конфигурация
 
@@ -338,6 +338,6 @@ ADMIN_PASSWORD=
 python -m pytest docs_project/tests bot/tests -q
 ```
 
-246 тестов: конфигурация документов, БД и миграции, обработчики, API, роли и
+247 тестов: конфигурация документов, БД и миграции, обработчики, API, роли и
 сессии, многофайловые документы, встречи, комментарии, архив, безопасность API
 и целостность данных анкеты.

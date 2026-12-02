@@ -1,6 +1,7 @@
 """Тесты вшивки API-токена в собранный EXE (спека 061)."""
 import ast
 import os
+import subprocess
 
 import build_exe
 
@@ -115,3 +116,68 @@ class TestApiSecretFile:
             module = ast.parse(f.read())
         value = ast.literal_eval(module.body[0].value)
         assert value == 'to"ken\\x'
+
+
+class TestPrepareBuild:
+    def test_running_pids_parses_tasklist(self, monkeypatch):
+        output = '"[Search]Driver.exe","1234","Console","1","12 345 КБ"\r\n'
+        monkeypatch.setattr(build_exe.os, "name", "nt")
+        monkeypatch.setattr(
+            build_exe.subprocess, "run",
+            lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=output, stderr=""),
+        )
+        assert build_exe.running_pids() == ["1234"]
+
+    def test_running_pids_empty(self, monkeypatch):
+        monkeypatch.setattr(build_exe.os, "name", "nt")
+        monkeypatch.setattr(
+            build_exe.subprocess, "run",
+            lambda *a, **k: subprocess.CompletedProcess(
+                a, 0, stdout="INFO: No tasks are running\r\n", stderr=""),
+        )
+        assert build_exe.running_pids() == []
+
+    def test_stop_running_exe_uses_taskkill(self, monkeypatch):
+        calls = []
+        state = {"pids": ["111"]}
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "tasklist":
+                out = (
+                    '"[Search]Driver.exe","111","Console","1","1 КБ"\r\n'
+                    if state["pids"] else "INFO: No tasks are running\r\n"
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            if cmd[0] == "taskkill":
+                state["pids"] = []
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(build_exe.os, "name", "nt")
+        monkeypatch.setattr(build_exe.subprocess, "run", fake_run)
+        monkeypatch.setattr(build_exe.time, "sleep", lambda *_: None)
+
+        assert build_exe.stop_running_exe() is True
+        assert any(call[0] == "taskkill" for call in calls)
+
+    def test_prepare_build_cleans_when_free(self, monkeypatch):
+        monkeypatch.setattr(build_exe, "clean_build_dirs", lambda: True)
+        assert build_exe.prepare_build() is True
+
+    def test_prepare_build_fails_when_locked(self, monkeypatch):
+        monkeypatch.setattr(build_exe, "clean_build_dirs", lambda: False)
+        monkeypatch.setattr(build_exe, "stop_running_exe", lambda: True)
+        monkeypatch.setattr(build_exe.time, "sleep", lambda *_: None)
+        assert build_exe.prepare_build() is False
+
+    def test_clean_build_dirs_reports_locked_file(self, tmp_path, monkeypatch):
+        dist = tmp_path / "dist"
+        dist.mkdir()
+        (dist / "locked.exe").write_text("x", encoding="utf-8")
+        monkeypatch.setattr(build_exe, "BASE_DIR", tmp_path)
+
+        def fail(path):
+            raise PermissionError("locked")
+
+        monkeypatch.setattr(build_exe.shutil, "rmtree", fail)
+        assert build_exe.clean_build_dirs() is False

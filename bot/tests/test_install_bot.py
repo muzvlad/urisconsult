@@ -210,6 +210,17 @@ def test_ensure_dirs_creates_local_users_docs(tmp_path):
     assert (tmp_path / "Users" / "docs").is_dir()
 
 
+def test_ensure_dirs_ignores_unreachable_network_server(tmp_path, monkeypatch):
+    def unreachable(self):
+        raise OSError("network path is unavailable")
+
+    monkeypatch.setattr(installer.Path, "is_dir", unreachable)
+
+    installer.ensure_dirs(tmp_path, network_server=r"\\144.76.70.246\urisconsult")
+
+    assert os.path.isdir(tmp_path / "Users" / "docs")
+
+
 def test_main_rejects_old_python(monkeypatch):
     monkeypatch.setattr(sys, "version_info", (3, 10, 0))
 

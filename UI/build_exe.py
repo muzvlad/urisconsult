@@ -7,10 +7,17 @@
 import subprocess
 import sys
 import os
+import csv
 import json
 import shutil
 import re
+import time
 from pathlib import Path
+
+
+BASE_DIR = Path(__file__).resolve().parent
+EXE_NAME = "[Search]Driver"
+EXE_PATH = BASE_DIR / "dist" / f"{EXE_NAME}.exe"
 
 
 def install_pyinstaller() -> bool:
@@ -32,19 +39,94 @@ def install_pyinstaller() -> bool:
             return False
 
 
-def clean_build_dirs() -> None:
-    """Очистка папок сборки."""
+def clean_build_dirs() -> bool:
+    """Очистка папок сборки. False — что-то удалить не удалось."""
+    ok = True
     for dir_name in ['build', 'dist', '__pycache__']:
-        path = os.path.join(os.path.dirname(__file__), dir_name)
-        if os.path.exists(path):
-            shutil.rmtree(path, ignore_errors=True)
+        path = BASE_DIR / dir_name
+        if not path.exists():
+            continue
+        try:
+            shutil.rmtree(path)
             print(f"Cleaned: {dir_name}/")
+        except OSError as e:
+            print(f"[WARN] Не удалось удалить {dir_name}/: {e}")
+            ok = False
 
-    # Удаляем .spec файлы
-    for file in os.listdir('.'):
-        if file.endswith('.spec'):
-            os.remove(file)
-            print(f"Cleaned: {file}")
+    # Удаляем .spec файлы только в папке UI, не в текущем каталоге запуска
+    for file in BASE_DIR.glob('*.spec'):
+        try:
+            file.unlink()
+            print(f"Cleaned: {file.name}")
+        except OSError as e:
+            print(f"[WARN] Не удалось удалить {file.name}: {e}")
+            ok = False
+    return ok
+
+
+def running_pids(exe_path: Path | None = None) -> list[str]:
+    """PID запущенных копий собранного EXE (только Windows)."""
+    path = Path(exe_path or EXE_PATH)
+    if os.name != 'nt':
+        return []
+    try:
+        result = subprocess.run(
+            ['tasklist', '/FO', 'CSV', '/NH', '/FI', f'IMAGENAME eq {path.name}'],
+            capture_output=True, text=True, encoding='cp866', errors='replace',
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    pids = []
+    for row in csv.reader(result.stdout.splitlines()):
+        if len(row) >= 2 and row[0].lower() == path.name.lower():
+            pid = row[1].strip()
+            if pid.isdigit():
+                pids.append(pid)
+    return pids
+
+
+def stop_running_exe(exe_path: Path | None = None) -> bool:
+    """Закрыть запущенный EXE, чтобы PyInstaller мог перезаписать файл.
+
+    Сначала обычный taskkill (приложение закрывается штатно), затем /F.
+    True — процессов не осталось.
+    """
+    path = Path(exe_path or EXE_PATH)
+    pids = running_pids(path)
+    if not pids:
+        return True
+
+    print(f"[INFO] {path.name} запущен (PID {', '.join(pids)}) — закрываю перед сборкой")
+    for force in (False, True):
+        cmd = ['taskkill', '/IM', path.name]
+        if force:
+            cmd.append('/F')
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        for _ in range(5):
+            time.sleep(1.0)
+            if not running_pids(path):
+                return True
+    return False
+
+
+def prepare_build() -> bool:
+    """Освободить dist/build. False — файлы заняты и закрыть их не удалось."""
+    for attempt in range(3):
+        if clean_build_dirs():
+            return True
+        if attempt == 0 and stop_running_exe():
+            continue
+        time.sleep(1.0)
+
+    print("[ERROR] Не удалось очистить папку dist.")
+    print(f"        Закройте {EXE_NAME}.exe (в том числе в трее), "
+          "проверьте антивирус и повторите сборку.")
+    return False
 
 
 def write_version_from_changelog() -> str:
@@ -273,8 +355,10 @@ def main():
     app_version = write_version_from_changelog()
     print(f"Сборка версии: {app_version}")
 
-    # Очистка перед сборкой
-    clean_build_dirs()
+    # Закрыть запущенный EXE и очистить папки перед сборкой
+    if not prepare_build():
+        input("\nPress Enter to exit...")
+        return
 
     token, source = read_build_api_token()
     if token:

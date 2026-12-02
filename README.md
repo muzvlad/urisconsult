@@ -115,13 +115,13 @@ API_PORT=56755          # порт API
 ## Тесты
 
 ```bash
-# Все тесты (323)
+# Все тесты (330)
 python -m pytest -q
 
-# Бот + API (246)
+# Бот + API (247)
 python -m pytest docs_project/tests bot/tests -q
 
-# UI (77)
+# UI (83)
 python -m pytest UI/tests -q
 ```
 

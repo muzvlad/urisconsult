@@ -50,7 +50,7 @@ urisconsult/
 │   │   ├── dialogs.py          # Вход, пользователи, встречи, заметки, скрепка
 │   │   ├── config.py           # API_SERVER, HR-статусы, форматирование дат
 │   │   └── logging_config.py   # Логирование
-│   └── tests/                  # 77 тестов
+│   └── tests/                  # 83 теста
 ├── docs_project/
 │   ├── README.md               # Этот файл
 │   ├── BOT.md                  # Документация бота и API
@@ -58,7 +58,7 @@ urisconsult/
 │   ├── CHANGELOG.md            # История версий
 │   ├── specs/                  # Активные спеки
 │   ├── specs/archives/         # Заархивированные спеки (001–065)
-│   └── tests/                  # 246 тестов (bot/tests + docs_project/tests)
+│   └── tests/                  # 247 тестов (bot/tests + docs_project/tests)
 ├── pyproject.toml
 └── .gitignore
 ```
@@ -273,13 +273,13 @@ build_exe.bat
 ## Тесты
 
 ```bash
-# Все тесты (323)
+# Все тесты (330)
 python -m pytest -q
 
-# Бот + API (246)
+# Бот + API (247)
 python -m pytest docs_project/tests bot/tests -q
 
-# UI (77)
+# UI (83)
 python -m pytest UI/tests -q
 ```
 
