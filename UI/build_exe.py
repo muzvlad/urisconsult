@@ -92,7 +92,7 @@ def _who_locks_folder(root: Path) -> list[str]:
         return []
     lockers = []
     try:
-        # Пробуем через handle.exe (Sysinternals), если есть в PATH
+        # 1. handle.exe (Sysinternals), если есть в PATH
         where = shutil.which('handle')
         if where:
             result = subprocess.run(
@@ -107,7 +107,21 @@ def _who_locks_folder(root: Path) -> list[str]:
     except (OSError, subprocess.SubprocessError):
         pass
 
-    # Фоллбек: PowerShell Get-Process + Get-Handle (есть в Windows 10+)
+    # 2. openfiles.exe (встроен в Windows) — показывает открытые файлы по сети/локально
+    try:
+        result = subprocess.run(
+            ['openfiles', '/query', '/fo', 'csv', '/nh'],
+            capture_output=True, text=True, encoding='cp866', errors='replace', timeout=15
+        )
+        for row in csv.reader(result.stdout.splitlines()):
+            if len(row) >= 3 and str(root) in row[2]:
+                lockers.append(f"PID {row[0]}  File: {row[2]}")
+        if lockers:
+            return lockers
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    # 3. PowerShell Get-Handle (Windows 10+)
     try:
         path_escaped = str(root).replace('\\', '\\\\')
         ps_script = f'''
