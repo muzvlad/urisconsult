@@ -917,14 +917,18 @@ class HRAttachmentsMenu:
     """Меню скрепки: открыть, скачать, добавить и удалить конкретный файл."""
 
     def __init__(self, parent: tk.Widget, worker: Worker, api,
-                 doc_service, editable: bool, on_changed: Callable[[], None]):
+                 doc_service, editable: bool, on_changed: Callable[[], None],
+                 documents: Optional[Dict] = None):
         self.worker = worker
         self.api = api
         self.doc_service = doc_service
         self.on_changed = on_changed
         self.menu = tk.Menu(parent, tearoff=0)
 
-        entries = hr_attachment_entries(api.get_documents(worker.id),
+        # Список документов загружается заранее (вне GUI-потока)
+        if documents is None:
+            documents = api.get_documents(worker.id)
+        entries = hr_attachment_entries(documents,
                                         get_hr_doc_types(), editable)
         if not entries:
             self.menu.add_command(label="Нет вложений", state='disabled')

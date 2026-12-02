@@ -24,6 +24,27 @@ def temp_dir():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+@pytest.fixture(scope="session")
+def tk_root():
+    """Общий Tk-корень на всю сессию тестов.
+
+    Повторное создание и уничтожение Tk-корней в одном процессе на Windows
+    нестабильно (Tcl-интерпретатор закрывается не полностью), поэтому тесты
+    используют один корень.
+    """
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk недоступен")
+    root.withdraw()
+    yield root
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
 @pytest.fixture
 def test_db_path(temp_dir):
     """Путь к тестовой БД."""

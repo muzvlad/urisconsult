@@ -3,21 +3,10 @@ from unittest.mock import Mock
 
 import pytest
 
-tk = pytest.importorskip("tkinter")
-
 from src.models import Worker
 from src.widgets import WorkerListWidget
 
-
-@pytest.fixture
-def tk_root():
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("Tk недоступен")
-    root.withdraw()
-    yield root
-    root.destroy()
+tk = pytest.importorskip("tkinter")
 
 
 class TestMeetingDialog:
@@ -77,23 +66,40 @@ class TestWorkerListTechnical:
 
 
 class TestRefreshCurrentWorker:
-    def test_refreshes_card_list_and_selection(self):
+    """Обновление карточки идёт в фоновом потоке (спека 068)."""
+
+    def test_refresh_starts_async_card_load(self):
         from src.main import DBViewerApp
 
         app = DBViewerApp.__new__(DBViewerApp)
-        old = Worker(id="1", name="Старое")
+        worker = Worker(id="1", name="Старое")
+        app.current_worker = worker
+        app._load_card_async = Mock()
+
+        app._refresh_current_worker()
+
+        app._load_card_async.assert_called_once()
+        assert app._load_card_async.call_args[0][0] is worker
+        assert app._load_card_async.call_args.kwargs["show_loading"] is False
+        assert app._load_card_async.call_args.kwargs["refresh_list"] is True
+
+    def test_applied_card_refreshes_list_and_selection(self):
+        from src.main import DBViewerApp
+
+        app = DBViewerApp.__new__(DBViewerApp)
         fresh = Worker(id="1", name="Новое")
-        app.current_worker = old
-        app.api = Mock()
-        app.api.get_worker.return_value = fresh
+        app.current_worker = Worker(id="1", name="Старое")
+        app._card_token = 3
         app._display_worker_details = Mock()
         app._refresh_current_list = Mock()
         app.list_widget = Mock()
 
-        app._refresh_current_worker()
+        card = {"worker": fresh, "meetings": [], "notes": [], "documents": {},
+                "files": {}, "photo_path": None, "refresh_list": True}
+        app._apply_card(card, 3)
 
         assert app.current_worker is fresh
-        app._display_worker_details.assert_called_once_with(fresh)
+        app._display_worker_details.assert_called_once()
         app._refresh_current_list.assert_called_once()
         app.list_widget.select_by_id.assert_called_once_with("1")
 

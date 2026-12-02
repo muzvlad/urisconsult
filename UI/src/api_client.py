@@ -42,6 +42,9 @@ def _error_text(e: urllib.error.HTTPError) -> str:
 class APIClient:
     """Drop-in replacement for DatabaseService that talks to the API server."""
 
+    # Метаданные кэша (ETag, Last-Modified) хранятся рядом с файлом
+    CACHE_META_SUFFIX = ".meta.json"
+
     def __init__(self, base_url: str, token: str = ""):
         self.base_url = base_url.rstrip("/")
         self.token = token
@@ -309,10 +312,32 @@ class APIClient:
         """Удалить кэшированный файл — после перезаливки содержимое изменилось."""
         if not filename:
             return
+        target = self._cache_dir / worker_id / filename
         try:
-            (self._cache_dir / worker_id / filename).unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            self._cache_meta_path(target).unlink(missing_ok=True)
         except OSError as e:
             logger.warning("Не удалось удалить кэш %s/%s: %s", worker_id, filename, e)
+
+    def _cache_meta_path(self, target: Path) -> Path:
+        """Путь к файлу метаданных кэша."""
+        return target.with_name(target.name + self.CACHE_META_SUFFIX)
+
+    def _read_cache_meta(self, target: Path) -> dict:
+        """Прочитать метаданные кэша (ETag, Last-Modified)."""
+        try:
+            data = json.loads(self._cache_meta_path(target).read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_cache_meta(self, target: Path, meta: dict) -> None:
+        """Сохранить метаданные кэша."""
+        try:
+            self._cache_meta_path(target).write_text(
+                json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            logger.warning("Не удалось сохранить метаданные кэша %s: %s", target, e)
 
     def get_meetings(self, worker_id: str) -> List[dict]:
         try:
@@ -388,20 +413,49 @@ class APIClient:
         resp = self._delete(f"/api/workers/{worker_id}")
         return bool(resp)
 
-    def download_file(self, worker_id: str, filename: str) -> Optional[Path]:
+    def download_file(self, worker_id: str, filename: str,
+                      timeout: float = 60.0) -> Optional[Path]:
+        """Скачать файл в локальный кэш.
+
+        Кэш версионированный: сервер отдаёт ETag/Last-Modified, повторный
+        запрос уходит условным (If-None-Match). Файл не менялся — сервер
+        отвечает 304, локальная копия остаётся актуальной. Бот перезалил файл
+        под тем же именем — ETag изменился, UI получает новую версию.
+        """
         target = self._cache_dir / worker_id / filename
-        if target.exists():
-            return target
         target.parent.mkdir(parents=True, exist_ok=True)
         url = self.base_url + f"/docs/{worker_id}/{filename}"
+
+        req = urllib.request.Request(url)
+        meta = self._read_cache_meta(target)
+        if target.exists():
+            if meta.get("etag"):
+                req.add_header("If-None-Match", meta["etag"])
+            if meta.get("last_modified"):
+                req.add_header("If-Modified-Since", meta["last_modified"])
+
         try:
-            req = urllib.request.Request(url)
-            with self._open(req) as resp:
+            with self._open(req, timeout) as resp:
                 target.write_bytes(resp.read())
-            return target
+                self._write_cache_meta(target, {
+                    "etag": resp.headers.get("ETag", ""),
+                    "last_modified": resp.headers.get("Last-Modified", ""),
+                })
+                return target
+        except urllib.error.HTTPError as e:
+            if e.code == 304:
+                # Файл на сервере не менялся — кэш актуален
+                return target if target.exists() else None
+            if e.code == 404:
+                # Файла больше нет на сервере — кэш устарел
+                self._drop_cache(worker_id, filename)
+                return None
+            logger.warning("Download %s failed: HTTP %s", url, e.code)
+            return target if target.exists() else None
         except Exception as e:
             logger.warning("Download %s failed: %s", url, e)
-            return None
+            # Сервер недоступен — показываем последнюю известную версию
+            return target if target.exists() else None
 
 
 def _dict_to_worker(d: dict) -> Worker:

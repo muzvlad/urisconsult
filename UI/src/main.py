@@ -29,6 +29,20 @@ from src.auth_session import clear_session_token, restore_session
 from src.logging_config import setup_logging, get_logger, log_error, log_exception, log_info, diagnostic_log
 
 
+def _document_filenames(entries: Any) -> List[str]:
+    """Имена файлов из ответа API по документам сотрудника."""
+    if isinstance(entries, str):
+        entries = [{"filename": entries}]
+    elif isinstance(entries, dict):
+        entries = [entries]
+    names = []
+    for entry in entries or []:
+        filename = entry.get("filename", "") if isinstance(entry, dict) else str(entry)
+        if filename:
+            names.append(filename)
+    return names
+
+
 class DBViewerApp:
     """Главное приложение просмотра карточек сотрудников."""
 
@@ -44,6 +58,8 @@ class DBViewerApp:
         self.session_expired = False
         # Защита от двойного клика по кнопкам мутаций
         self._mutation_busy = False
+        # Счётчик загрузок карточки: устаревшие ответы отбрасываются
+        self._card_token = 0
 
         self._splash_update("Получение конфигурации...")
         self.config = get_config()
@@ -268,18 +284,32 @@ class DBViewerApp:
             self._mutation_busy = False
 
     def _open_hr_attachments(self, worker: Worker, button=None) -> None:
-        """Открыть меню скрепки в детальной карточке."""
-        menu = HRAttachmentsMenu(
-            self.root, worker, self.api, self.doc_service,
-            editable=self.actions['edit'],
-            on_changed=self._refresh_current_worker,
-        )
+        """Открыть меню скрепки в детальной карточке (загрузка — вне GUI-потока)."""
         if button is not None:
             x = button.winfo_rootx()
             y = button.winfo_rooty() + button.winfo_height()
         else:
             x, y = self.root.winfo_pointerx(), self.root.winfo_pointery()
-        menu.show(x, y)
+
+        def _run():
+            try:
+                documents = self.api.get_documents(worker.id)
+            except Exception as e:
+                log_error(f"Не удалось загрузить HR-вложения {worker.id}: {e}")
+                documents = {}
+
+            def _show():
+                menu = HRAttachmentsMenu(
+                    self.root, worker, self.api, self.doc_service,
+                    editable=self.actions['edit'],
+                    on_changed=self._refresh_current_worker,
+                    documents=documents,
+                )
+                menu.show(x, y)
+
+            self.root.after(0, _show)
+
+        threading.Thread(target=_run, daemon=True, name=f"hr-{worker.id}").start()
 
     def _create_top_bar(self) -> None:
         """Создание верхней панели с иконкой в заголовке."""
@@ -537,18 +567,18 @@ class DBViewerApp:
     # ─── Обработчики событий ───
 
     def _refresh_pending_count(self) -> None:
-        """Обновить счетчик на колокольчике."""
-        try:
-            count = self.api.get_pending_count()
-            if self.bell:
-                self.bell.set_count(count)
-        except ConnectionError as e:
-            log_error(f"Pending count error: server unavailable — {e}")
-            if self.bell:
-                self.bell.set_count(0)
-        except Exception:
-            if self.bell:
-                self.bell.set_count(0)
+        """Обновить счетчик на колокольчике (сеть — вне GUI-потока)."""
+        def _run():
+            try:
+                count = self.api.get_pending_count()
+            except ConnectionError as e:
+                log_error(f"Pending count error: server unavailable — {e}")
+                count = 0
+            except Exception:
+                count = 0
+            self.root.after(0, lambda c=count: self.bell.set_count(c) if self.bell else None)
+
+        threading.Thread(target=_run, daemon=True, name="pending-count").start()
 
     def _open_notifications(self) -> None:
         """Открыть окно уведомлений или обновить существующее."""
@@ -668,12 +698,12 @@ class DBViewerApp:
     def _on_worker_select(self, worker: Worker) -> None:
         """Обработка выбора сотрудника в списке."""
         self.current_worker = worker
-        self._display_worker_details(worker)
+        self._load_card_async(worker)
 
     def _view_worker_details(self, worker: Worker) -> None:
         """Просмотр деталей сотрудника (из уведомлений)."""
         self.current_worker = worker
-        self._display_worker_details(worker)
+        self._load_card_async(worker)
         # Подсветить в списке
         if self.list_widget:
             self.list_widget.select_by_id(worker.id)
@@ -966,13 +996,117 @@ class DBViewerApp:
     def _refresh_current_worker(self) -> None:
         """Обновить отображение текущего сотрудника."""
         if self.current_worker:
-            fresh = self.api.get_worker(self.current_worker.id)
-            if fresh:
-                self.current_worker = fresh
-                self._display_worker_details(fresh)
-                if self.list_widget:
-                    self._refresh_current_list()
-                    self.list_widget.select_by_id(fresh.id)
+            self._load_card_async(self.current_worker, show_loading=False,
+                                  refresh_list=True)
+
+    # ─── Загрузка карточки (сетевые вызовы — вне GUI-потока) ───
+
+    def _fetch_card(self, worker: Worker) -> dict:
+        """Собрать данные карточки. Вызывается в фоновом потоке."""
+        worker_id = worker.id
+
+        def _safe(name, getter, default):
+            try:
+                return getter()
+            except Exception as e:
+                log_error(f"Не удалось загрузить {name} ({worker_id}): {e}")
+                return default
+
+        fresh = _safe("анкету", lambda: self.api.get_worker(worker_id), None) or worker
+        meetings = _safe("встречи", lambda: self.api.get_meetings(worker_id), [])
+        notes = _safe("комментарии", lambda: self.api.get_notes(worker_id), [])
+        documents = _safe("документы", lambda: self.api.get_documents(worker_id), {})
+
+        files: Dict[str, Path] = {}
+        for doc_type, entries in documents.items():
+            if doc_type == "photo" or doc_type in get_hr_doc_types():
+                continue
+            for filename in _document_filenames(entries):
+                path = _safe(f"файл {filename}",
+                             lambda f=filename: self.api.download_file(worker_id, f),
+                             None)
+                if path:
+                    files[filename] = path
+
+        photo_path = _safe("фото", lambda: self._fetch_photo(worker_id), None)
+        return {
+            "worker": fresh,
+            "meetings": meetings,
+            "notes": notes,
+            "documents": documents,
+            "files": files,
+            "photo_path": photo_path,
+        }
+
+    def _fetch_photo(self, worker_id: str) -> Optional[Path]:
+        """Найти фото сотрудника (сеть — вне GUI-потока)."""
+        for ext in self.config.image_extensions + ['.pdf']:
+            path = self.api.download_file(worker_id, f"photo{ext}")
+            if path:
+                return path
+        return None
+
+    def _load_card_async(self, worker: Worker, show_loading: bool = True,
+                         refresh_list: bool = False) -> None:
+        """Загрузить карточку в фоновом потоке — GUI не блокируется."""
+        self._card_token += 1
+        token = self._card_token
+        worker_id = worker.id
+
+        if show_loading:
+            self._show_card_placeholder(worker)
+
+        def _run():
+            try:
+                card = self._fetch_card(worker)
+            except Exception as e:
+                log_error(f"Ошибка загрузки карточки {worker_id}: {e}", exc_info=True)
+                self.root.after(0, lambda err=e: self._show_card_error(worker_id, err, token))
+                return
+            card["refresh_list"] = refresh_list
+            self.root.after(0, lambda: self._apply_card(card, token))
+
+        threading.Thread(target=_run, daemon=True, name=f"card-{worker_id}").start()
+
+    def _apply_card(self, card: dict, token: int) -> None:
+        """Показать загруженную карточку (GUI-поток)."""
+        if token != self._card_token:
+            return  # ответ устарел — пользователь выбрал другую анкету
+        worker = card.get("worker")
+        if not worker:
+            return
+        if not self.current_worker or self.current_worker.id != worker.id:
+            return
+        self.current_worker = worker
+        self._display_worker_details(worker, card)
+        if card.get("refresh_list") and self.list_widget:
+            self._refresh_current_list()
+            self.list_widget.select_by_id(worker.id)
+
+    def _show_card_placeholder(self, worker: Worker) -> None:
+        """Показать заглушку «Загрузка…» вместо карточки."""
+        if not self.scrollable_frame:
+            return
+        for widget in self.scrollable_frame.winfo_children():
+            widget.destroy()
+        tk.Label(self.scrollable_frame,
+                 text=f"Загрузка карточки: {worker.name}...",
+                 font=(FONT_FAMILY, 12), bg='white', fg='#666').pack(
+            anchor=tk.W, padx=20, pady=20)
+
+    def _show_card_error(self, worker_id: str, error: Exception, token: int) -> None:
+        """Показать ошибку загрузки карточки (приложение продолжает работать)."""
+        if token != self._card_token:
+            return
+        if not self.scrollable_frame:
+            return
+        for widget in self.scrollable_frame.winfo_children():
+            widget.destroy()
+        tk.Label(self.scrollable_frame,
+                 text="Не удалось загрузить карточку. Проверьте подключение к серверу.",
+                 font=(FONT_FAMILY, 11), bg='white', fg='red').pack(
+            anchor=tk.W, padx=20, pady=20)
+        log_error(f"Карточка {worker_id} не загружена: {error}")
 
     # ─── Отображение деталей ───
 
@@ -1096,10 +1230,20 @@ class DBViewerApp:
 
         refresh_style()
 
-    def _display_worker_details(self, worker: Worker) -> None:
-        """Отобразить детальную информацию о сотруднике."""
+    def _display_worker_details(self, worker: Worker, card: dict) -> None:
+        """Отобразить детальную информацию о сотруднике.
+
+        Данные (`card`) приходят из фонового потока: встречи, комментарии,
+        документы и локальные пути файлов. Здесь только отрисовка — сети нет.
+        """
         if not self.scrollable_frame:
             return
+
+        meetings = card.get("meetings") or []
+        notes = card.get("notes") or []
+        db_docs = card.get("documents") or {}
+        files = card.get("files") or {}
+        photo_path = card.get("photo_path")
 
         # Очистка
         for widget in self.scrollable_frame.winfo_children():
@@ -1195,7 +1339,8 @@ class DBViewerApp:
         # Фото
         photo_frame = tk.Frame(right_col, bg='white', relief=tk.SOLID, borderwidth=2)
         photo_frame.pack(anchor=tk.NE, pady=(5, 0))
-        PhotoWidget(photo_frame, worker.id, self.doc_service.open_file).pack()
+        PhotoWidget(photo_frame, worker.id, self.doc_service.open_file,
+                    path=photo_path, preloaded=True).pack()
 
         # ── Личная информация ──
         info_frame = tk.Frame(self.scrollable_frame, bg='white', relief=tk.RAISED, borderwidth=1)
@@ -1257,10 +1402,6 @@ class DBViewerApp:
                      wraplength=500, justify=tk.LEFT).pack(anchor=tk.W, fill=tk.X, pady=2)
 
         # ── Встречи ──
-        try:
-            meetings = self.api.get_meetings(worker.id)
-        except Exception:
-            meetings = []
         meetings_frame = tk.Frame(self.scrollable_frame, bg='white', relief=tk.RAISED, borderwidth=1)
         meetings_frame.pack(fill=tk.X, padx=5, pady=5)
 
@@ -1300,10 +1441,6 @@ class DBViewerApp:
                       command=lambda: self._open_note(worker),
                       bg=self.config.accent_blue, fg='white', font=(FONT_FAMILY, 9, 'bold'),
                       padx=12, pady=2, relief=tk.FLAT, cursor='hand2').pack(side=tk.RIGHT)
-        try:
-            notes = self.api.get_notes(worker.id)
-        except Exception:
-            notes = []
         if notes:
             for note in notes:
                 row = tk.Frame(notes_frame, bg='white')
@@ -1331,7 +1468,6 @@ class DBViewerApp:
 
         # ── Документы ──
         try:
-            db_docs = self.api.get_documents(worker.id)
             citizenship = worker.citizenship
 
             from src.services import DocumentInfo
@@ -1352,7 +1488,7 @@ class DBViewerApp:
                 for i, entry in enumerate(entries, 1):
                     filename = entry.get('filename', '') if isinstance(entry, dict) else str(entry)
                     uploaded_at = entry.get('created_at', '') if isinstance(entry, dict) else ''
-                    full_path = self.api.download_file(worker.id, filename)
+                    full_path = files.get(filename)
                     if full_path and full_path.exists() and full_path.stat().st_size > 0:
                         existing_docs.append(DocumentInfo(
                             doc_type=doc_type,

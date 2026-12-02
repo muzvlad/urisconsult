@@ -11,21 +11,6 @@ from src.models import Worker
 tk = pytest.importorskip("tkinter")
 
 
-@pytest.fixture(scope="module")
-def tk_root():
-    """Один Tk-корень на модуль: повторное создание Tk нестабильно."""
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("Tk недоступен")
-    root.withdraw()
-    yield root
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-
-
 @pytest.fixture
 def client():
     return APIClient("http://localhost:56755", token="")

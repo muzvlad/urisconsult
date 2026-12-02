@@ -386,18 +386,21 @@ class PhotoWidget(tk.Frame):
 
     def __init__(self, parent: tk.Widget,
                  worker_id: str,
-                 on_click: Optional[Callable[[Path], None]] = None):
+                 on_click: Optional[Callable[[Path], None]] = None,
+                 path: Optional[Path] = None,
+                 preloaded: bool = False):
         super().__init__(parent, bg='white')
         self.worker_id = worker_id
         self.on_click = on_click
         self.doc_service = get_document_service()
         self.config = get_config()
 
-        self._load_photo()
+        # preloaded=True — файл уже скачан, сеть не нужна
+        self._load_photo(path if preloaded else None, preloaded)
 
-    def _load_photo(self) -> None:
+    def _load_photo(self, path: Optional[Path] = None, preloaded: bool = False) -> None:
         """Загрузить и отобразить фото."""
-        photo_path = self.doc_service.find_photo(self.worker_id)
+        photo_path = path if preloaded else self.doc_service.find_photo(self.worker_id)
 
         if not photo_path:
             tk.Label(self, text="Фото не найдено",
