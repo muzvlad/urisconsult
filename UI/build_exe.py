@@ -201,7 +201,7 @@ def running_pids(exe_path: Path | None = None) -> list[str]:
 def stop_running_exe(exe_path: Path | None = None) -> bool:
     """Закрыть запущенный EXE, чтобы PyInstaller мог перезаписать файл.
 
-    Сначала обычный taskkill (приложение закрывается штатно), затем /F.
+    Сразу принудительно (/F), ждём до 5 сек.
     True — процессов не осталось.
     """
     path = Path(exe_path or EXE_PATH)
@@ -209,19 +209,21 @@ def stop_running_exe(exe_path: Path | None = None) -> bool:
     if not pids:
         return True
 
-    print(f"[INFO] {path.name} запущен (PID {', '.join(pids)}) — закрываю перед сборкой")
-    for force in (False, True):
-        cmd = ['taskkill', '/IM', path.name]
-        if force:
-            cmd.append('/F')
-        try:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError):
-            pass
-        for _ in range(5):
-            time.sleep(1.0)
-            if not running_pids(path):
-                return True
+    print(f"[INFO] {path.name} запущен (PID {', '.join(pids)}) — принудительно закрываю...")
+    try:
+        subprocess.run(
+            ['taskkill', '/F', '/IM', path.name],
+            capture_output=True, text=True, timeout=20
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    for _ in range(10):
+        time.sleep(0.5)
+        if not running_pids(path):
+            print(f"[INFO] {path.name} успешно закрыт")
+            return True
+    print(f"[WARN] {path.name} не удалось закрыть за 5 сек")
     return False
 
 
@@ -491,11 +493,15 @@ def main():
     print("Build URIS Consult DB Viewer to EXE")
     print("=" * 50)
 
+    # СНАЧАЛА: убить любые запущенные копии нашего EXE
+    print("[INFO] Проверка и закрытие запущенных копий [Search]Driver.exe...")
+    stop_running_exe()
+
     # Записать версию из CHANGELOG.md в код перед сборкой
     app_version = write_version_from_changelog()
     print(f"Сборка версии: {app_version}")
 
-    # Подготовить папки: закрыть наш EXE, почистить dist/build
+    # Подготовить папки: почистить dist/build
     prepared = prepare_build()
 
     token, source = read_build_api_token()
