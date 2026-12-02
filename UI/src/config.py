@@ -203,20 +203,34 @@ def _read_env_value(key: str) -> str:
     return ""
 
 
+def _builtin_api_server() -> str:
+    """Адрес API, вшитый в EXE при сборке (сгенерированный src/_api_secret.py)."""
+    try:
+        from src._api_secret import API_SERVER  # noqa: WPS433
+    except Exception:
+        return ""
+    return str(API_SERVER or "").strip()
+
+
 def _get_api_server() -> str:
-    """Прочитать адрес API сервера: env var > .env файл. Без fallback — требуется явная настройка."""
+    """Адрес API сервера: env var > .env файл > вшитый в EXE. Иначе — ошибка."""
     # 1. Переменная окружения (run.bat, docker и т.д.)
     env_val = os.environ.get("API_SERVER", "").strip()
     if env_val:
         return env_val
-    # 2. .env файл
+    # 2. .env файл рядом с EXE или в корне проекта
     file_val = _read_env_value("API_SERVER")
     if file_val:
         return file_val
-    # 3. Настройка не найдена — падаем с понятной ошибкой
+    # 3. Адрес, вшитый при сборке EXE
+    builtin_val = _builtin_api_server()
+    if builtin_val:
+        return builtin_val
+    # 4. Настройка не найдена — падаем с понятной ошибкой
     raise RuntimeError(
-        "API_SERVER не задан. Установите переменную окружения API_SERVER "
-        "или добавьте API_SERVER=http://host:port в .env файл."
+        "API_SERVER не задан. Установите переменную окружения API_SERVER, "
+        "добавьте API_SERVER=http://host:port в .env файл или пересоберите EXE "
+        "с API_SERVER в bot/.env."
     )
 
 

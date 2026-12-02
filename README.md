@@ -69,13 +69,15 @@ run.bat
 
 ```bash
 cd UI
-# если API закрыт токеном — задайте перед сборкой:
+# адрес и токен можно задать явно, иначе берутся из bot/.env:
+set UI_BUILD_API_SERVER=http://host:56755
 set UI_BUILD_API_TOKEN=ваш_токен
 build_exe.bat
 ```
 
-Результат: `UI/dist/[Search]Driver.exe`. Токен вшивается в бандл; переопределить
-на машине можно переменной `API_TOKEN` или `.env` рядом с EXE.
+Результат: `UI/dist/[Search]Driver.exe`. Адрес API и токен вшиваются в бандл;
+переопределить на машине можно переменными `API_SERVER`/`API_TOKEN` или `.env`
+рядом с EXE.
 
 ## Архитектура в двух словах
 
