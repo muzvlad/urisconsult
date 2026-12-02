@@ -40,6 +40,7 @@ class DocumentInfo:
     exists: bool = False
     full_path: Optional[Path] = None
     uploaded_at: str = ""
+    updated_at: str = ""
 
 
 def get_hr_doc_types() -> Dict[str, str]:
@@ -105,6 +106,7 @@ class DocumentService:
             for i, entry in enumerate(entries, 1):
                 filename = entry.get('filename', '') if isinstance(entry, dict) else str(entry)
                 uploaded_at = entry.get('created_at', '') if isinstance(entry, dict) else ''
+                updated_at = entry.get('updated_at', '') if isinstance(entry, dict) else ''
                 label = doc.label + (f" ({i})" if len(entries) > 1 else "")
                 info = DocumentInfo(
                     doc_type=doc.key,
@@ -112,6 +114,7 @@ class DocumentService:
                     prefix=doc.prefix,
                     filename=filename,
                     uploaded_at=uploaded_at,
+                    updated_at=updated_at,
                 )
                 info.full_path = self._find_document_file(worker.id, doc.prefix, filename)
                 info.exists = info.full_path is not None
@@ -141,6 +144,8 @@ class DocumentService:
                     full_path=full_path,
                     uploaded_at=(entry.get('created_at', '')
                                  if isinstance(entry, dict) else ''),
+                    updated_at=(entry.get('updated_at', '')
+                                if isinstance(entry, dict) else ''),
                 ))
         return result
 

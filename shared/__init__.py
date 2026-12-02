@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS {WORKERS_TABLE} (
 
 # Схема таблицы документов
 # UNIQUE(worker_id, doc_type) снят: multi-file документы хранят несколько файлов одного типа
+# created_at — дата первой загрузки, updated_at — дата последней замены (спека 070)
 WORKER_DOCUMENTS_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS {WORKER_DOCUMENTS_TABLE} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -94,6 +95,7 @@ CREATE TABLE IF NOT EXISTS {WORKER_DOCUMENTS_TABLE} (
     doc_type TEXT NOT NULL,
     filename TEXT NOT NULL,
     created_at TEXT DEFAULT (datetime('now', '+3 hours')),
+    updated_at TEXT DEFAULT (datetime('now', '+3 hours')),
     FOREIGN KEY (worker_id) REFERENCES {WORKERS_TABLE}(id)
 )
 """

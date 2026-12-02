@@ -106,7 +106,12 @@ class FileSaver:
         try:
             os.replace(temp_path, new_path)
         except OSError:
-            shutil.copy2(temp_path, new_path)
+            # Временный файл и папка анкеты могут быть на разных дисках:
+            # сначала копируем во временное имя рядом с целью, потом
+            # переименовываем — читатель никогда не увидит половину файла.
+            staged_path = new_path + '.part'
+            shutil.copy2(temp_path, staged_path)
+            os.replace(staged_path, new_path)
             os.remove(temp_path)
         logger.debug("Файл сохранён: %s -> %s (%d bytes)", temp_path, new_filename, file_size)
         return new_filename

@@ -29,7 +29,7 @@ from shared import (
 logger = logging.getLogger(__name__)
 
 # ─── Текущая версия схемы ──────────────────────────────────────────
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 # HR-статусы: внутренний кадровый процесс, клиент их не видит и не меняет.
 # notify (Уведомить) и mvd_check (На проверке МВД) ставятся только из UI.
@@ -176,6 +176,30 @@ async def _run_migrations(db: aiosqlite.Connection, from_version: int):
         await _migrate_v6_to_v7(db)
     if from_version < 8:
         await _migrate_v7_to_v8(db)
+    if from_version < 9:
+        await _migrate_v8_to_v9(db)
+
+
+# ─── Миграция v8 → v9: дата замены документа ─────────────────────────
+
+async def _migrate_v8_to_v9(db: aiosqlite.Connection):
+    """Миграция v8→v9: колонка updated_at в worker_documents.
+
+    created_at — дата первой загрузки, updated_at — дата последней замены.
+    Для существующих записей updated_at = created_at: документ заменялся
+    только вместе с первой загрузкой, отдельной даты не было (спека 070).
+    """
+    try:
+        await db.execute(
+            "ALTER TABLE worker_documents ADD COLUMN updated_at TEXT"
+        )
+    except sqlite3.OperationalError:
+        pass
+    await db.execute(
+        "UPDATE worker_documents SET updated_at = created_at "
+        "WHERE updated_at IS NULL OR updated_at = ''"
+    )
+    await db.commit()
 
 
 # ─── Миграция v7 → v8: пользователи и сессии UI ─────────────────────
@@ -634,6 +658,12 @@ API_EDITABLE_FIELDS = (
     'date', 'registration', 'marital_status', 'relatives_json',
 )
 
+# Типы документов с несколькими файлами: в БД для них может лежать больше
+# одной записи, поэтому удаляется только перезаписываемый файл (спека 070).
+MULTI_FILE_DOC_TYPES = frozenset(
+    doc.key for docs in DOC_FLOWS.values() for doc in docs if doc.multi_file
+)
+
 
 async def save_worker(data: dict) -> str:
     """Сохранить работника в БД (INSERT или UPDATE по id)."""
@@ -696,7 +726,12 @@ async def save_documents(worker_id: str, doc_files: dict[str, str | list[str]]):
     """Сохранить документы работника. doc_files = {doc_type: filename | [filename, ...]}.
 
     created_at первой загрузки не перезаписывается: если файл с тем же именем
-    уже был загружен, дата сохраняется (спека 051).
+    уже был загружен, дата сохраняется (спека 051). updated_at — дата последней
+    загрузки или замены (спека 070).
+
+    Удаляются только записи перезаписываемых файлов: остальные файлы
+    multi-file документа не выпадают из БД (спека 070). Для однофайловых
+    типов запись всегда одна — прежняя удаляется целиком.
     """
     # created_at пишем явно московским временем: DEFAULT CURRENT_TIMESTAMP
     # в SQLite отдаёт UTC, из-за чего «Залит:» показывалось бы на 3 часа раньше.
@@ -709,21 +744,29 @@ async def save_documents(worker_id: str, doc_files: dict[str, str | list[str]]):
         )
         first_loaded = {(row[0], row[1]): row[2] for row in await cursor.fetchall()}
 
-        for doc_type in doc_files:
-            await db.execute(
-                "DELETE FROM worker_documents WHERE worker_id = ? AND doc_type = ?",
-                (worker_id, doc_type)
-            )
         for doc_type, value in doc_files.items():
             filenames = value if isinstance(value, list) else [value]
             for filename in filenames:
-                if filename:
-                    created_at = first_loaded.get((doc_type, filename)) or now
+                if not filename:
+                    continue
+                if doc_type in MULTI_FILE_DOC_TYPES:
                     await db.execute(
-                        "INSERT INTO worker_documents (worker_id, doc_type, filename, created_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (worker_id, doc_type, filename, created_at)
+                        "DELETE FROM worker_documents "
+                        "WHERE worker_id = ? AND doc_type = ? AND filename = ?",
+                        (worker_id, doc_type, filename)
                     )
+                else:
+                    await db.execute(
+                        "DELETE FROM worker_documents WHERE worker_id = ? AND doc_type = ?",
+                        (worker_id, doc_type)
+                    )
+                created_at = first_loaded.get((doc_type, filename)) or now
+                await db.execute(
+                    "INSERT INTO worker_documents "
+                    "(worker_id, doc_type, filename, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (worker_id, doc_type, filename, created_at, now)
+                )
         await db.commit()
 
 
@@ -738,10 +781,12 @@ async def add_document(worker_id: str, doc_type: str, filename: str) -> bool:
         )
         if await cursor.fetchone():
             return False
+        now = now_msk().isoformat()
         await db.execute(
-            "INSERT INTO worker_documents (worker_id, doc_type, filename, created_at) "
-            "VALUES (?, ?, ?, ?)",
-            (worker_id, doc_type, filename, now_msk().isoformat())
+            "INSERT INTO worker_documents "
+            "(worker_id, doc_type, filename, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (worker_id, doc_type, filename, now, now)
         )
         await db.commit()
         return True
@@ -749,12 +794,12 @@ async def add_document(worker_id: str, doc_type: str, filename: str) -> bool:
 
 async def replace_document(worker_id: str, doc_type: str, old_filename: str) -> bool:
     """Замена документа (перезаливка из UI): имя файла не меняется,
-    содержимое перезаписывается, а created_at обновляется — в таблице
-    нет updated_at, поэтому дата замены фиксируется в created_at.
+    содержимое перезаписывается. created_at — дата первой загрузки,
+    updated_at — дата замены (спека 070).
     """
     async with _get_conn() as db:
         cursor = await db.execute(
-            "UPDATE worker_documents SET created_at = ? "
+            "UPDATE worker_documents SET updated_at = ? "
             "WHERE worker_id = ? AND doc_type = ? AND filename = ?",
             (now_msk().isoformat(), worker_id, doc_type, old_filename)
         )
@@ -773,7 +818,8 @@ async def get_worker(worker_id: str) -> dict | None:
         result = dict(row)
 
         cursor = await db.execute(
-            "SELECT doc_type, filename, created_at FROM worker_documents WHERE worker_id = ? ORDER BY id",
+            "SELECT doc_type, filename, created_at, updated_at FROM worker_documents "
+            "WHERE worker_id = ? ORDER BY id",
             (worker_id,)
         )
         docs = await cursor.fetchall()
@@ -782,6 +828,7 @@ async def get_worker(worker_id: str) -> dict | None:
             doc_map.setdefault(row[0], []).append({
                 'filename': row[1],
                 'created_at': row[2] or '',
+                'updated_at': row[3] or '',
             })
         result['documents'] = doc_map
 
@@ -838,10 +885,11 @@ async def get_all_workers(archived: str = '0', date_from: str | None = None,
 
 
 async def get_worker_documents(worker_id: str) -> dict[str, list[dict]]:
-    """Получить документы работника: {doc_type: [{filename, created_at}, ...]}."""
+    """Документы работника: {doc_type: [{filename, created_at, updated_at}, ...]}."""
     async with _get_conn() as db:
         cursor = await db.execute(
-            "SELECT doc_type, filename, created_at FROM worker_documents WHERE worker_id = ? ORDER BY id",
+            "SELECT doc_type, filename, created_at, updated_at FROM worker_documents "
+            "WHERE worker_id = ? ORDER BY id",
             (worker_id,)
         )
         rows = await cursor.fetchall()
@@ -850,6 +898,7 @@ async def get_worker_documents(worker_id: str) -> dict[str, list[dict]]:
             result.setdefault(row[0], []).append({
                 'filename': row[1],
                 'created_at': row[2] or '',
+                'updated_at': row[3] or '',
             })
         return result
 

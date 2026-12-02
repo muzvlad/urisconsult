@@ -465,6 +465,14 @@ class DocumentViewer(tk.Frame):
                          font=(FONT_FAMILY, 8), bg='white', fg='#888', anchor='w'
                          ).pack(anchor=tk.W, pady=(0, 2))
 
+        # Дата замены документа — если он перезаливался после первой загрузки
+        if self.doc_info.updated_at and self.doc_info.updated_at != self.doc_info.uploaded_at:
+            fmt = format_datetime(self.doc_info.updated_at)
+            if fmt:
+                tk.Label(left_col, text=f"Обновлён: {fmt}",
+                         font=(FONT_FAMILY, 8), bg='white', fg='#888', anchor='w'
+                         ).pack(anchor=tk.W, pady=(0, 2))
+
         # Кнопки «Скачать» и «Заменить» под названием документа
         if self.doc_info.exists and self.doc_info.full_path:
             btn_frame = tk.Frame(left_col, bg='white')

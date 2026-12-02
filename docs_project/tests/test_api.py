@@ -165,4 +165,6 @@ class TestDocumentsApi:
 
         docs = client.get('/api/workers/00001/documents').get_json()
         assert [d['filename'] for d in docs['photo']] == ['passport.jpg']
-        assert docs['photo'][0]['created_at'] != before
+        # created_at — дата первой загрузки, updated_at — дата замены (спека 070)
+        assert docs['photo'][0]['created_at'] == before
+        assert docs['photo'][0]['updated_at'] >= before

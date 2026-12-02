@@ -179,8 +179,14 @@ async def process_fix_value(message: types.Message, state: FSMContext):
         )
         return
 
-    # Сохраняем исправленное значение
-    await state.update_data(**{field: message.text.strip()})
+    # Сохраняем исправленное значение (с проверкой, как при регистрации)
+    from handlers.registration import validate_edit_value
+    value = message.text.strip()
+    is_valid, error = validate_edit_value(field, value)
+    if not is_valid:
+        await message.answer(f"❌ {error}\nПожалуйста, введите значение заново.")
+        return
+    await state.update_data(**{field: value})
 
     # Следующее поле
     next_index = index + 1

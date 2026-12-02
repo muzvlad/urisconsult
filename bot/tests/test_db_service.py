@@ -144,7 +144,8 @@ async def test_save_documents_multi_file(temp_db):
 
 @pytest.mark.asyncio
 async def test_replace_document(temp_db):
-    """replace_document: запись остаётся, имя прежнее, created_at обновляется."""
+    """replace_document: запись остаётся, имя прежнее, created_at сохраняется,
+    updated_at обновляется (спека 070)."""
     await db.save_worker({"id": "00001", "name": "Иван", "citizenship": "Патент"})
     await db.save_documents("00001", {"passport": "pas_old.jpg"})
     before = (await db.get_worker_documents("00001"))["passport"][0]["created_at"]
@@ -153,7 +154,8 @@ async def test_replace_document(temp_db):
 
     docs = await db.get_worker_documents("00001")
     assert [d["filename"] for d in docs["passport"]] == ["pas_old.jpg"]
-    assert docs["passport"][0]["created_at"] != before
+    assert docs["passport"][0]["created_at"] == before
+    assert docs["passport"][0]["updated_at"] >= before
 
 
 # ─── get_all_workers / search_workers ─────────────────────────────────
@@ -362,12 +364,12 @@ async def test_add_note_empty_text(temp_db):
 
 @pytest.mark.asyncio
 async def test_init_db_schema_version(temp_db):
-    """init_db устанавливает PRAGMA user_version = 8."""
+    """init_db устанавливает PRAGMA user_version = 9."""
     import aiosqlite
     async with aiosqlite.connect(db_module.DB_PATH) as conn:
         cursor = await conn.execute("PRAGMA user_version")
         row = await cursor.fetchone()
-        assert row[0] == 8
+        assert row[0] == 9
 
 
 @pytest.mark.asyncio

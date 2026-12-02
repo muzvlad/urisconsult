@@ -14,7 +14,7 @@ from keyboards.reply_kb import get_confirmation_keyboard
 from services.file_saver import FileSaver
 from services.db_saver import DBSaver
 from handlers.commands import cleanup_user_temp_files
-from handlers.registration import get_worker_form, expect_text
+from handlers.registration import get_worker_form, expect_text, validate_edit_value
 from utils import build_edit_keyboard
 
 logger = logging.getLogger(__name__)
@@ -93,6 +93,17 @@ async def process_confirmation(callback: types.CallbackQuery, state: FSMContext)
         user = callback.from_user
         citizenship = data.get('citizenship', '')
         temp_files = data.get('temp_files', [])
+
+        # Категория вне списка: сохранять нечего — документы по ней не
+        # запрашивались, и часть анкеты молча потерялась бы. Состояние и
+        # временные файлы не трогаем: пользователь может начать заново.
+        if citizenship not in DOC_FLOWS:
+            await callback.message.edit_text(
+                f"❌ Категория «{citizenship or 'не указана'}» не распознана — "
+                "данные не сохранены.\n"
+                "Начните анкету заново: отправьте /start"
+            )
+            return
 
         try:
             # Генерируем ID заранее, чтобы документы сохранились с правильным именем
@@ -223,6 +234,12 @@ async def process_edit_value(message: types.Message, state: FSMContext):
     if field in ('name', 'manager'):
         from handlers.registration import normalize_full_name
         value = normalize_full_name(value)
+    # Правка проверяется так же, как регистрация: иначе можно было бы
+    # сохранить анкету с чужой категорией (документы по ней терялись)
+    is_valid, error = validate_edit_value(field, value)
+    if not is_valid:
+        await message.answer(f"❌ {error}\nПожалуйста, введите значение заново.")
+        return
     await state.update_data(**{field: value})
     await show_confirmation(message, state)
 

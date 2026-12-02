@@ -1477,7 +1477,7 @@ class DBViewerApp:
             missing_docs: list[tuple[str, str, str, str]] = []
             for doc_type, entries in db_docs.items():
                 if isinstance(entries, str):
-                    entries = [{'filename': entries, 'created_at': ''}]
+                    entries = [{'filename': entries, 'created_at': '', 'updated_at': ''}]
                 elif isinstance(entries, dict):
                     entries = [entries]
                 if not entries or doc_type == 'photo':
@@ -1488,6 +1488,7 @@ class DBViewerApp:
                 for i, entry in enumerate(entries, 1):
                     filename = entry.get('filename', '') if isinstance(entry, dict) else str(entry)
                     uploaded_at = entry.get('created_at', '') if isinstance(entry, dict) else ''
+                    updated_at = entry.get('updated_at', '') if isinstance(entry, dict) else ''
                     full_path = files.get(filename)
                     if full_path and full_path.exists() and full_path.stat().st_size > 0:
                         existing_docs.append(DocumentInfo(
@@ -1496,6 +1497,7 @@ class DBViewerApp:
                             prefix='', filename=filename,
                             exists=True, full_path=full_path,
                             uploaded_at=uploaded_at,
+                            updated_at=updated_at,
                         ))
                     else:
                         if not full_path:

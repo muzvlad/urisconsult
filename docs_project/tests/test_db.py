@@ -129,7 +129,7 @@ class TestDatabaseSchema:
         assert {'customer', 'legal_entity', 'hr_status', 'archived_at', 'documents_signed'} <= worker_cols
         assert {'notified_at', 'reminded_at'} <= meeting_cols
         assert meeting[0] and meeting[1]
-        assert version == 8
+        assert version == 9
 
     def test_workers_table_columns(self, fresh_db):
         db_path, users_dir, docs_dir = fresh_db
@@ -393,7 +393,8 @@ class TestWorkerCRUD:
         assert [d['filename'] for d in docs['vnzh_work_book']] == ['trud.jpg', 'trud_2.jpg']
 
     def test_replace_document(self, fresh_db, sample_personal_data):
-        """Перезаливка: запись остаётся, имя файла прежнее, created_at обновляется."""
+        """Перезаливка: запись остаётся, имя прежнее, created_at не меняется,
+        updated_at обновляется (спека 070)."""
         db_path, users_dir, docs_dir = fresh_db
         db_module = _patch_db_module(db_path, users_dir, docs_dir)
 
@@ -417,7 +418,8 @@ class TestWorkerCRUD:
             db_module.get_worker_documents('00001')
         )
         assert [d['filename'] for d in docs['photo']] == ['photo_v1.jpg']
-        assert docs['photo'][0]['created_at'] != old_created
+        assert docs['photo'][0]['created_at'] == old_created
+        assert docs['photo'][0]['updated_at'] >= old_created
 
     def test_save_worker_fills_dates(self, fresh_db, sample_personal_data):
         """save_worker гарантирует created_at/updated_at."""

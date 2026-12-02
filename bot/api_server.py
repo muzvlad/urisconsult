@@ -414,19 +414,33 @@ def upload_document(worker_id):
             if not is_valid:
                 return jsonify({"error": err}), 400
 
+            worker_dir = os.path.join(DOCS_DIR, worker_id)
+            os.makedirs(worker_dir, exist_ok=True)
             if old_filename:
-                # Перезаливка: файл перезаписывается под старым именем,
-                # запись в worker_documents остаётся, обновляется created_at
-                worker_dir = os.path.join(DOCS_DIR, worker_id)
-                os.makedirs(worker_dir, exist_ok=True)
-                new_path = os.path.join(worker_dir, os.path.basename(old_filename))
-                shutil.copy2(tmp_path, new_path)
-                run_async(db.replace_document(worker_id, doc_type, old_filename))
+                # Перезаливка: файл перезаписывается под старым именем.
+                # Пишем рядом с целевым файлом и переименовываем — читатель
+                # никогда не увидит половину файла.
+                final_name = os.path.basename(old_filename)
+                staged_path = os.path.join(worker_dir, f'.upload_{final_name}')
+                shutil.copy2(tmp_path, staged_path)
+                try:
+                    replaced = run_async(db.replace_document(worker_id, doc_type, old_filename))
+                    if replaced:
+                        os.replace(staged_path, os.path.join(worker_dir, final_name))
+                finally:
+                    if os.path.exists(staged_path):
+                        os.remove(staged_path)
+                if not replaced:
+                    return jsonify({"error": "File not found"}), 404
             else:
                 index = _next_document_index(worker_id, doc_type, src_ext)
                 filename = FileSaver.save_document(tmp_path, worker_id, doc_type, index)
-                # Без записи в БД документ не виден в карточке
-                run_async(db.add_document(worker_id, doc_type, filename))
+                # Без записи в БД документ не виден в карточке: убираем файл
+                if not run_async(db.add_document(worker_id, doc_type, filename)):
+                    saved_path = os.path.join(worker_dir, filename)
+                    if os.path.exists(saved_path):
+                        os.remove(saved_path)
+                    return jsonify({"error": "Failed to register document"}), 500
 
             # Обновляем дату редактирования анкеты
             worker = run_async(db.get_worker(worker_id))
@@ -485,11 +499,14 @@ def update_worker(worker_id):
 @app.route('/api/workers/<worker_id>', methods=['DELETE'])
 def delete_worker(worker_id):
     try:
-        run_async(db.delete_worker(worker_id))
-
+        # Сначала файлы, потом записи БД: если файлы удалить не удалось,
+        # анкета остаётся целой. Раньше ошибка удаления проглатывалась, и
+        # клиенту отвечали «удалено», хотя файлы оставались на диске.
         worker_dir = os.path.join(DOCS_DIR, worker_id)
         if os.path.isdir(worker_dir):
-            shutil.rmtree(worker_dir, ignore_errors=True)
+            shutil.rmtree(worker_dir)
+
+        run_async(db.delete_worker(worker_id))
 
         return jsonify({"ok": True})
     except Exception as e:

@@ -85,6 +85,38 @@ def validate_date(date: str) -> bool:
         return False
 
 
+# Значения пола, допустимые в анкете (спека 070).
+GENDER_VALUES = ('Мужской', 'Женский')
+
+
+def validate_edit_value(field: str, value: str) -> tuple[bool, str]:
+    """Проверить значение поля при правке анкеты.
+
+    Возвращает (ok, сообщение). Пустое сообщение — значение корректно.
+    Проверки те же, что и при регистрации: категория — из DOC_FLOWS,
+    пол — из списка, дата — ДД.ММ.ГГГГ, телефон — от 10 цифр.
+    Без этих проверок можно было сохранить анкету с чужой категорией
+    (документы по ней не запрашивались и молча терялись) или с
+    произвольным полом/датой/телефоном.
+    """
+    if field == 'citizenship':
+        if value not in DOC_FLOWS:
+            return False, f"Категория должна быть одной из: {', '.join(DOC_FLOWS)}"
+    elif field == 'gender':
+        if value not in GENDER_VALUES:
+            return False, "Пол должен быть «Мужской» или «Женский»"
+    elif field == 'date':
+        if not validate_date(value):
+            return False, "Дата рождения должна быть в формате ДД.ММ.ГГГГ"
+    elif field == 'phone_main':
+        if not value or not validate_phone(value):
+            return False, "Телефон должен содержать не меньше 10 цифр"
+    elif field == 'phone_additional':
+        if value not in ('', 'Не указан') and not validate_phone(value):
+            return False, "Телефон должен содержать не меньше 10 цифр"
+    return True, ''
+
+
 # ─── Обработчики состояний ──────────────────────────────────────────
 
 def normalize_full_name(value: str) -> str:
