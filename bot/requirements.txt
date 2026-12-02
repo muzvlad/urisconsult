@@ -9,3 +9,4 @@ aiosqlite>=0.22.1
 certifi>=2023.7.22
 typing-extensions>=4.7.1
 flask>=3.0.0
+waitress>=3.0.0

@@ -37,7 +37,7 @@
   карточек в PDF печатает замечания).
 
 ## Правила проверки
-- Тесты: `python -m pytest -q` из корня (362). `bot/tests` включены в
+- Тесты: `python -m pytest -q` из корня (377). `bot/tests` включены в
   `testpaths`.
 - Перед коммитом: `python -m pytest -q` + `python -m compileall bot UI/src shared`.
 - Линтера в проекте нет (ruff не установлен) — не выдумывать команды.
@@ -101,10 +101,25 @@
 - Tk-корень в UI-тестах — один на сессию (`UI/tests/conftest.py`): повторное
   создание/уничтожение `tk.Tk()` на Windows нестабильно.
 
+## Границы API (спека 069, 02.12.2026)
+- `PUT /api/workers/<id>` — whitelist `db.API_EDITABLE_FIELDS`.
+  `telegram_id`/`telegram_username` из API не меняются (иначе уведомления
+  перенаправляются в чужой чат). Остальные служебные поля (`status`,
+  `archived_at`, `rejection_reasons`, `hr_status`) в whitelist тоже не входят.
+- Логин ограничен: 10 неудачных попыток на пару (IP, логин) и 30 на IP за
+  5 минут → `429` + `Retry-After`. IP берётся из `remote_addr`
+  (`X-Forwarded-For` клиент подделывает).
+- `/docs/<id>/<file>` отдаёт только файлы из `worker_documents` анкеты.
+- Multipart: `doc_type` — из `DOC_PREFIXES`, `old_filename` — файл этой
+  анкеты с тем же типом.
+- API поднимается через `api_server.serve_api()`: waitress, иначе Werkzeug
+  без debug/reloader. `waitress` в `bot/requirements.txt`.
+
 ## История
 - `memory/02.12.2026.md` — вшивка `API_SERVER` в EXE (спека 064), установщик
   бота (спека 065), устойчивость UI к сетевым сбоям (спека 067), неблокирующая
-  карточка и версионированный кэш (спека 068).
+  карточка и версионированный кэш (спека 068), безопасность границ API
+  (спека 069).
 - `memory/30.11.2026.md` — grill-me и реализация ролей UI и HR-вложений,
   спека 062 (завершена, в архиве).
 - `memory/12.11.2026.md` — вшивка API-токена в UI-EXE, спека 061.

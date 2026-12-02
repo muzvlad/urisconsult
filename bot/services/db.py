@@ -625,6 +625,16 @@ async def get_next_id() -> str:
         raise RuntimeError("Не удалось сгенерировать уникальный ID после 100 попыток")
 
 
+# Поля анкеты, которые может менять UI через API.
+# telegram_id/telegram_username — служебные: их ставит бот при регистрации,
+# из API их менять нельзя (иначе уведомления можно перенаправить в чужой чат).
+API_EDITABLE_FIELDS = (
+    'name', 'citizenship', 'gender', 'position', 'object', 'customer',
+    'object_address', 'manager', 'phone_main', 'phone_additional',
+    'date', 'registration', 'marital_status', 'relatives_json',
+)
+
+
 async def save_worker(data: dict) -> str:
     """Сохранить работника в БД (INSERT или UPDATE по id)."""
     async with _get_conn() as db:

@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.40 (02.12.2026)
+
+### API: безопасность границ (спека 069)
+
+- `bot/services/db.py`, `bot/api_server.py`: `PUT /api/workers/<id>` меняет
+  только поля из `db.API_EDITABLE_FIELDS`. `telegram_id`/`telegram_username`
+  через API больше не подменяются — их ставит бот при регистрации (иначе
+  уведомления можно было перенаправить в чужой чат). Остальные поля и
+  частичное обновление работают как раньше; битый JSON даёт `400`, а не `500`.
+- `bot/api_server.py`: ограничение подбора пароля — 10 неудачных попыток на
+  пару (IP, логин) и 30 на IP за 5 минут, дальше `429` с `Retry-After`.
+  Успешный вход сбрасывает счётчик. IP берётся из `remote_addr`, а не из
+  подделываемого `X-Forwarded-For`.
+- `bot/api_server.py`: `GET /docs/<worker_id>/<filename>` отдаёт только файлы,
+  зарегистрированные в `worker_documents` анкеты; незарегистрированные файлы
+  на диске больше не раздаются.
+- `bot/api_server.py`: `POST /api/workers/<id>/documents` проверяет `doc_type`
+  (известный тип документа) и `old_filename` (файл этой анкеты с тем же
+  типом) — чужой файл перезаписать больше нельзя.
+- `bot/api_server.py`, `bot/bot.py`: API поднимается через `serve_api()` —
+  `waitress` (production WSGI-сервер), при его отсутствии Werkzeug без
+  debug/reloader. `waitress` добавлен в `bot/requirements.txt`.
+- Тесты: `bot/tests/test_api_security.py` — 15 тестов.
+
 ## v1.39 (02.12.2026)
 
 ### UI: неблокирующая карточка и актуальный кэш файлов (спека 068)

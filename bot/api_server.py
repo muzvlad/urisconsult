@@ -9,6 +9,7 @@ import tempfile
 import mimetypes
 import logging
 import threading
+import time
 from flask import Flask, jsonify, request, send_from_directory, g
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -173,6 +174,50 @@ def _valid_hr_date(value: str) -> bool:
 
 # ─── Аутентификация и пользователи UI ───────────────────────────────
 
+# Ограничение подбора пароля: счётчик неудачных попыток в памяти процесса.
+LOGIN_WINDOW_SECONDS = 300      # окно в 5 минут
+LOGIN_MAX_ATTEMPTS = 10         # неудачных попыток на пару (IP, логин)
+LOGIN_MAX_PER_IP = 30           # неудачных попыток с одного IP
+_login_failures: dict[tuple[str, str], list[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _prune_login_failures(now: float) -> None:
+    """Убрать попытки, вышедшие за окно."""
+    stale = [key for key, stamps in _login_failures.items()
+             if not stamps or now - stamps[-1] > LOGIN_WINDOW_SECONDS]
+    for key in stale:
+        del _login_failures[key]
+
+
+def _login_retry_after(login: str, ip: str) -> int:
+    """Сколько секунд нельзя пробовать вход (0 — можно)."""
+    now = time.monotonic()
+    with _login_lock:
+        _prune_login_failures(now)
+        key_stamps = _login_failures.get((ip, login), [])
+        ip_count = sum(len(stamps) for (i, _login), stamps in _login_failures.items()
+                       if i == ip)
+        if len(key_stamps) < LOGIN_MAX_ATTEMPTS and ip_count < LOGIN_MAX_PER_IP:
+            return 0
+        oldest = min(stamps[0] for (i, _login), stamps in _login_failures.items()
+                     if i == ip and stamps)
+        return max(1, int(LOGIN_WINDOW_SECONDS - (now - oldest)))
+
+
+def _record_login_failure(login: str, ip: str) -> None:
+    """Запомнить неудачную попытку входа."""
+    with _login_lock:
+        _prune_login_failures(time.monotonic())
+        _login_failures.setdefault((ip, login), []).append(time.monotonic())
+
+
+def _clear_login_failures(login: str, ip: str) -> None:
+    """Сбросить счётчик после успешного входа."""
+    with _login_lock:
+        _login_failures.pop((ip, login), None)
+
+
 @app.route('/api/auth/login', methods=['POST'])
 def auth_login():
     """Проверить креды и выдать сессию на 24 часа."""
@@ -180,6 +225,15 @@ def auth_login():
     login = str(data.get('login', '')).strip()
     password = str(data.get('password', ''))
     role = None
+    # IP из remote_addr: X-Forwarded-For клиент подделывает сам
+    ip = request.remote_addr or 'unknown'
+
+    retry_after = _login_retry_after(login, ip)
+    if retry_after:
+        response = jsonify({"error": "Too many login attempts"})
+        response.status_code = 429
+        response.headers['Retry-After'] = str(retry_after)
+        return response
 
     if (ADMIN_LOGIN and ADMIN_PASSWORD
             and hmac.compare_digest(login, ADMIN_LOGIN)
@@ -191,8 +245,10 @@ def auth_login():
             role = user['role']
 
     if role is None:
+        _record_login_failure(login, ip)
         return jsonify({"error": "Invalid credentials"}), 401
 
+    _clear_login_failures(login, ip)
     token = auth_service.new_session_token()
     expires_at = auth_service.session_expiry()
     run_async(db.create_session(auth_service.hash_token(token), login, role, expires_at))
@@ -330,6 +386,19 @@ def upload_document(worker_id):
         file_storage = request.files.get('file')
         if not file_storage:
             return jsonify({"error": "No file"}), 400
+        # Тип документа должен быть известен: иначе файл сохранится под
+        # префиксом по умолчанию и появится в БД как документ неизвестного типа
+        if doc_type not in DOC_PREFIXES:
+            return jsonify({"error": "Invalid doc_type"}), 400
+        if old_filename is not None:
+            if not SAFE_FILENAME_RE.match(old_filename) or '..' in old_filename:
+                return jsonify({"error": "Invalid old_filename"}), 400
+            # Перезаливать можно только файл этой анкеты с тем же типом
+            owner = _document_owner(_registered_documents(worker_id), old_filename)
+            if owner is None:
+                return jsonify({"error": "File not found"}), 404
+            if owner != doc_type:
+                return jsonify({"error": "Invalid doc_type"}), 400
 
         tmp_dir = tempfile.mkdtemp(prefix='ui_doc_')
         try:
@@ -398,10 +467,15 @@ def delete_hr_document(worker_id, filename):
 @app.route('/api/workers/<worker_id>', methods=['PUT'])
 def update_worker(worker_id):
     try:
-        data = request.get_json(force=True)
-        data['id'] = worker_id
-        data['updated_at'] = db.now_msk().isoformat()
-        run_async(db.save_worker(data))
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid JSON"}), 400
+        # Только разрешённые поля: служебные (telegram_id/telegram_username)
+        # из API не меняются — их ставит бот при регистрации
+        payload = {k: v for k, v in data.items() if k in db.API_EDITABLE_FIELDS}
+        payload['id'] = worker_id
+        payload['updated_at'] = db.now_msk().isoformat()
+        run_async(db.save_worker(payload))
         return jsonify({"ok": True})
     except Exception as e:
         _logger.error("update_worker(%s) error: %s", worker_id, e)
@@ -615,8 +689,28 @@ def delete_note(worker_id, note_id):
 
 # ─── File serving ──────────────────────────────────────────────────────
 
+def _registered_documents(worker_id: str) -> dict[str, list[dict]]:
+    """Документы анкеты из БД: {doc_type: [{filename, created_at}, ...]}."""
+    return run_async(db.get_worker_documents(worker_id))
+
+
+def _document_owner(docs: dict[str, list[dict]], filename: str) -> str | None:
+    """Тип документа, которому принадлежит файл (None — файл не зарегистрирован)."""
+    for doc_type, entries in docs.items():
+        for entry in entries:
+            name = entry.get('filename', '') if isinstance(entry, dict) else str(entry)
+            if name == filename:
+                return doc_type
+    return None
+
+
 @app.route('/docs/<worker_id>/<filename>')
 def serve_doc(worker_id, filename):
+    # Отдаём только файлы, зарегистрированные в БД анкеты: оставшиеся на
+    # диске файлы (сорванная регистрация, чужие файлы) клиенту не показываем
+    docs = _registered_documents(worker_id)
+    if _document_owner(docs, filename) is None:
+        return jsonify({"error": "File not found"}), 404
     worker_dir = os.path.join(DOCS_DIR, worker_id)
     if not os.path.isdir(worker_dir):
         return jsonify({"error": "Worker docs not found"}), 404
@@ -628,5 +722,27 @@ def serve_doc(worker_id, filename):
     return send_from_directory(worker_dir, filename, mimetype=mime)
 
 
+def serve_api(host: str = '0.0.0.0', port: int = API_PORT) -> None:
+    """Запустить API на WSGI-сервере (блокирует вызывающий поток).
+
+    Основной вариант — waitress (production-сервер). Если он не установлен,
+    используется Werkzeug без debug/reloader: работает так же, как прежний
+    app.run, но без режима отладки.
+    """
+    try:
+        from waitress import serve as waitress_serve
+    except ImportError:
+        waitress_serve = None
+
+    if waitress_serve is not None:
+        _logger.info("API: waitress, %s:%s", host, port)
+        waitress_serve(app, host=host, port=port, threads=8)
+        return
+
+    from werkzeug.serving import make_server
+    _logger.info("API: werkzeug (waitress не установлена), %s:%s", host, port)
+    make_server(host, port, app, threaded=True).serve_forever()
+
+
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=API_PORT, debug=False, threaded=True)
+    serve_api()

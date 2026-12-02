@@ -89,12 +89,11 @@ def console_print(msg, color='white'):
 def _start_api_server():
     """Запустить Flask API-сервер в фоновом потоке."""
     try:
-        from api_server import app
+        from api_server import serve_api
 
         def _run():
             try:
-                app.run(host='0.0.0.0', port=API_PORT, debug=False, use_reloader=False,
-                        threaded=True)
+                serve_api(host='0.0.0.0', port=API_PORT)
             except Exception as e:
                 console_print(f"  ОШИБКА API-потока: {e}", 'red')
                 logger.error("API server thread crashed: %s", e)
