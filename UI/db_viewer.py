@@ -104,17 +104,25 @@ def _try_run(root, splash=None):
     from src.api_client import get_db_service
     from src.auth_session import restore_session
     _log("Импорт завершён, аутентификация...")
+    
+    # УНИЧТОЖИТЬ SPLASH ПЕРЕД ПОКАЗОМ LOGIN DIALOG
+    # Splash имеет -topmost и перекрывает всё; root.withdraw() скрыт
+    if splash:
+        try:
+            _destroy_splash(splash)
+        except Exception:
+            pass
+        splash = None
+    
     try:
         api = get_db_service()
-        # root скрыт (withdraw) — деиконифицируем для показа LoginDialog
-        root.deiconify()
-        user = restore_session(api, parent=root)
-        root.withdraw()  # снова скроем, splash закроет new_main
+        # root остаётся скрытым (withdraw), LoginDialog центрируется сам
+        user = restore_session(api, parent=None)
     except RuntimeError:
         _log("Вход отменён пользователем")
         return True
     _log(f"Пользователь {user.get('login')}, роль {user.get('role')}")
-    new_main(root=root, splash=splash, user=user, api=api)
+    new_main(root=root, splash=None, user=user, api=api)
     _log("main() завершён")
     return True
 

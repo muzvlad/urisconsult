@@ -670,14 +670,16 @@ class LegalEntityDialog:
 class LoginDialog:
     """Модальное окно входа: возвращает ответ API с токеном сессии."""
 
-    def __init__(self, parent: tk.Widget, api):
+    def __init__(self, parent: tk.Widget | None, api):
         self.api = api
         self.result: Dict[str, Any] = {}
 
-        self.window = tk.Toplevel(parent)
+        # parent может быть None — тогда Toplevel создаётся без родителя
+        self.window = tk.Toplevel(parent) if parent else tk.Toplevel()
         self.window.title("Вход в URIS Consult")
         self.window.configure(bg='#f0f0f0')
-        self.window.transient(parent)
+        if parent:
+            self.window.transient(parent)
         self.window.grab_set()
         self.window.resizable(False, False)
         self.window.protocol("WM_DELETE_WINDOW", self._close)
