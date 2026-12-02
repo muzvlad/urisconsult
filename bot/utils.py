@@ -10,7 +10,7 @@ from typing import Optional, TYPE_CHECKING
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardMarkup
 
-from config.documents import DOC_FLOWS, DOC_LABELS, FIELD_LABELS
+from config.documents import DOC_FLOWS, DOC_LABELS
 
 if TYPE_CHECKING:
     from aiogram.fsm.state import State

@@ -2,19 +2,14 @@
 Сервисы: работа с документами, Telegram-уведомлениями, PDF-экспортом.
 """
 from __future__ import annotations
-import json
-import threading
 import time
 from pathlib import Path
-from typing import Optional, Dict, List, Tuple, Callable, Any
+from typing import Optional, Dict, List, Tuple, Callable
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from PIL import Image, ImageTk
-import tkinter as tk
-from tkinter import messagebox
-
 from src.config import (get_paths, get_config, get_bot_token, get_document_config,
                         normalize_citizenship, format_date, format_datetime,
                         HR_STATUS_LABELS)

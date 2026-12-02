@@ -3,7 +3,6 @@
 """
 import asyncio
 import glob
-import json
 import os
 import sys
 import logging
@@ -15,7 +14,7 @@ from aiogram.types import BotCommand, BotCommandScopeDefault, InlineKeyboardButt
 
 from config import BOT_TOKEN, DOCS_DIR, DB_PATH, API_PORT, API_TOKEN, ensure_dirs
 from config.documents import FIELD_LABELS
-from handlers.commands import register_commands, get_start_keyboard
+from handlers.commands import register_commands
 from handlers.registration import register_registration_handlers, get_worker_form
 from handlers.documents import register_document_handlers
 from handlers.confirmation import register_confirmation_handlers

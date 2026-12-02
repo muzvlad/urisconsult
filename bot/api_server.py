@@ -14,7 +14,7 @@ from flask import Flask, jsonify, request, send_from_directory, g
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import (DB_PATH, DOCS_DIR, API_PORT, API_TOKEN, ADMIN_LOGIN,
+from config import (DOCS_DIR, API_PORT, API_TOKEN, ADMIN_LOGIN,
                     ADMIN_PASSWORD, MAX_FILE_SIZE)
 from config.documents import DOC_PREFIXES
 from services import auth as auth_service
@@ -157,19 +157,10 @@ def _valid_meeting_date(value: str) -> bool:
 
 
 def _valid_hr_date(value: str) -> bool:
-    """????????? HR-????: ??.??.???? ??? YYYY-MM-DD."""
+    """Проверить HR-дату: дд.мм.гггг или YYYY-MM-DD."""
     from shared import is_valid_hr_date
 
     return is_valid_hr_date(value)
-    for fmt, pattern in (('%d.%m.%Y', r'\d{2}\.\d{2}\.\d{4}'),
-                         ('%Y-%m-%d', r'\d{4}-\d{2}-\d{2}')):
-        if re.fullmatch(pattern, value):
-            try:
-                datetime.strptime(value, fmt)
-                return True
-            except ValueError:
-                return False
-    return False
 
 
 # ─── Аутентификация и пользователи UI ───────────────────────────────

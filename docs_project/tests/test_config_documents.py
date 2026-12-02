@@ -323,7 +323,8 @@ class TestHelperFunctions:
 
 
 def test_russia_passport_propiska_prompt_is_canonical():
-    """????????????? ???? prompt ??????, ???????? ???????????? ?????."""
+    """Канонический prompt прописки: в DOC_PROMPTS ровно один ключ,
+    значение совпадает с ожидаемым."""
     from config.documents import DOC_PROMPTS
     assert DOC_PROMPTS["russia_passport_propiska"] == "\U0001F4CB \u041e\u0442\u043f\u0440\u0430\u0432\u044c\u0442\u0435 \u043f\u0440\u043e\u043f\u0438\u0441\u043a\u0443:"
     assert list(DOC_PROMPTS.keys()).count("russia_passport_propiska") == 1

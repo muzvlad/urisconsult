@@ -2,7 +2,6 @@
 Главное приложение: точка входа, главное окно, координация компонентов.
 """
 from __future__ import annotations
-import sys
 import copy
 import logging
 import threading
@@ -26,7 +25,7 @@ from src.dialogs import (NotificationsWindow, RejectDialog, MeetingDialog, NoteD
                          ask_yes_no, show_info, show_error, show_warning)
 from src.permissions import role_actions, role_label
 from src.auth_session import clear_session_token, restore_session
-from src.logging_config import setup_logging, get_logger, log_error, log_exception, log_info, diagnostic_log
+from src.logging_config import setup_logging, log_error, log_exception, log_info, diagnostic_log
 
 
 def _document_filenames(entries: Any) -> List[str]:

@@ -7,7 +7,6 @@ UI не обращается к SQLite напрямую: данные прихо
 from __future__ import annotations
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Optional, List, Dict, Any
 
 

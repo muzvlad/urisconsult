@@ -35,7 +35,7 @@ HR_DOC_TYPES = {
 
 
 def is_valid_hr_date(value: str) -> bool:
-    """????????? HR-????: ??.??.???? ??? YYYY-MM-DD."""
+    """Проверить HR-дату: дд.мм.гггг или YYYY-MM-DD."""
     import re as _re
     from datetime import datetime
 

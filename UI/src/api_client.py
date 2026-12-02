@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import time
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Callable
+from typing import Optional, List, Dict, Callable
 
 from src.models import Worker
 

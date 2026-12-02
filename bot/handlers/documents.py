@@ -10,13 +10,11 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import ReplyKeyboardRemove
 
 from config import DOCS_DIR, ALLOWED_EXTENSIONS
-from config.documents import (
-    DOC_FLOWS, DOC_PROMPTS, get_doc_flow, get_next_doc, get_doc_by_key,
-)
+from config.documents import DOC_PROMPTS, get_next_doc, get_doc_by_key
 from services.file_saver import FileSaver
 from keyboards.reply_kb import get_skip_keyboard
 from handlers.confirmation import show_confirmation
-from utils import get_document_state, validate_file_extension
+from utils import validate_file_extension
 
 logger = logging.getLogger(__name__)
 

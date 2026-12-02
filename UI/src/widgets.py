@@ -6,7 +6,7 @@ import os
 import shutil
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from typing import Optional, Callable, List, Dict
+from typing import Optional, Callable, List
 from pathlib import Path
 
 from PIL import Image, ImageTk

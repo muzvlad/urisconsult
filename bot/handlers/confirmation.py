@@ -7,9 +7,8 @@ import os
 import logging
 from aiogram import types, F
 from aiogram.fsm.context import FSMContext
-from aiogram.types import ReplyKeyboardRemove
 
-from config.documents import DOC_FLOWS, get_doc_by_key, DOC_LABELS
+from config.documents import DOC_FLOWS
 from keyboards.reply_kb import get_confirmation_keyboard
 from services.file_saver import FileSaver
 from services.db_saver import DBSaver

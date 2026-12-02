@@ -1,4 +1,4 @@
-﻿"""
+"""
 Диалоговые окна: отклонение, уведомления, подтверждения.
 """
 from __future__ import annotations
@@ -12,9 +12,9 @@ from src.config import (get_config, get_document_config, normalize_citizenship,
                         FONT_FAMILY, format_date, parse_user_date,
                         HR_STATUS_KEYS, HR_STATUS_LABELS, hr_status_style)
 from src.models import Worker
-from src.services import get_telegram_service, get_hr_doc_types, hr_attachment_entries
+from src.services import get_hr_doc_types, hr_attachment_entries
 from src.api_client import get_db_service as get_api_client, APIError
-from src.logging_config import get_logger, log_error, log_exception
+from src.logging_config import log_error, log_exception
 
 
 # ─── Диалог отклонения анкеты ───

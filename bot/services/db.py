@@ -19,7 +19,7 @@ import aiosqlite
 from contextlib import asynccontextmanager
 
 from config import DB_PATH, USERS_DIR
-from config.documents import DOC_FLOWS, DOC_PREFIXES
+from config.documents import DOC_FLOWS
 from shared import (
     WORKER_SCHEMA, WORKER_DOCUMENTS_SCHEMA, WORKER_MEETINGS_SCHEMA,
     WORKER_NOTES_SCHEMA, UI_USERS_SCHEMA, UI_SESSIONS_SCHEMA, now_msk,
@@ -1046,16 +1046,6 @@ async def set_hr_status(worker_id: str, status: str, date_value: str | None) -> 
         )
         await db.commit()
         return cursor.rowcount > 0
-
-    for fmt, pattern in (('%d.%m.%Y', r'\d{2}\.\d{2}\.\d{4}'),
-                         ('%Y-%m-%d', r'\d{4}-\d{2}-\d{2}')):
-        if re.fullmatch(pattern, value):
-            try:
-                datetime.strptime(value, fmt)
-                return True
-            except ValueError:
-                return False
-    return False
 
 
 async def set_documents_signed(worker_id: str, value: str) -> bool:
