@@ -19,6 +19,8 @@
 - `bot/start_bot.bat`: ищет `.venv`, затем старый `venv`, проверяет рабочий
   Python, отличает пустой/заглушечный `BOT_TOKEN`, предупреждает об отсутствии
   `ADMIN_PASSWORD`.
+- `setup.bat`: существующий `bot/.env` больше не дополняется `API_SERVER` —
+  файл остаётся без изменений.
 - `README.md`, `docs_project/README.md`, `docs_project/BOT.md`: описан установщик
   и гарантия, что существующий `bot/.env` не меняется.
 - Тесты: `bot/tests/test_install_bot.py` — 14 тестов, включая проверку

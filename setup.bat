@@ -118,19 +118,7 @@ if errorlevel 1 (
 REM --- Configure .env ---
 echo [5/5] Configuration...
 if exist "%REPO_DIR%\bot\.env" (
-    findstr /C:"API_SERVER" "%REPO_DIR%\bot\.env" >nul 2>&1
-    if errorlevel 1 (
-        echo    Adding API_SERVER...
-        echo.>> "%REPO_DIR%\bot\.env"
-        set /p API_SRV="    API server (http://ip:56755) or Enter to skip: "
-        if "!API_SRV!"=="" (
-            echo.>> "%REPO_DIR%\bot\.env"
-        ) else (
-            echo API_SERVER=!API_SRV!>> "%REPO_DIR%\bot\.env"
-        )
-    ) else (
-        echo    bot.env OK
-    )
+    echo    bot\.env already exists - not modified
     goto :done
 )
 echo.
