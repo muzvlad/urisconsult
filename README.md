@@ -27,9 +27,17 @@ urisconsult/
 
 ## Быстрый старт
 
-### 1. Настройка бота
+### 1. Установка бота
 
-Создайте `bot/.env`:
+Windows: запустите `bot\install_bot.bat`. Установщик находит или ставит
+Python 3.11+, создаёт `bot\.venv`, устанавливает зависимости и готовит
+`bot\Users\docs`.
+
+`bot\.env` создаётся только при отсутствии. **Существующий файл установщик не
+изменяет**: не дописывает ключи и не перезаписывает значения. Сервер с уже
+настроенным `.env` можно обновлять безопасно.
+
+Если `.env` создан установщиком, впишите в него токен и пароль администратора:
 
 ```env
 BOT_TOKEN=ваш_токен_от_BotFather
@@ -38,7 +46,7 @@ ADMIN_PASSWORD=сложный_пароль
 # опционально:
 # API_TOKEN=сложная_строка  # bootstrap-токен для всех запросов API
 # API_SERVER=http://host:56755
-# NETWORK_SERVER=\\\\server\\share
+# NETWORK_SERVER=\\server\share
 ```
 
 `ADMIN_LOGIN`/`ADMIN_PASSWORD` — учётка администратора UI (в БД не хранится).
@@ -46,8 +54,11 @@ ADMIN_PASSWORD=сложный_пароль
 
 ### 2. Запуск бота (обязательно первым)
 
+Запустите `bot\start_bot.bat`. Либо вручную:
+
 ```bash
 cd bot
+.venv\Scripts\activate
 pip install -r requirements.txt
 python bot.py
 ```
@@ -104,17 +115,17 @@ API_PORT=56755          # порт API
 ## Тесты
 
 ```bash
-# Все тесты (294)
+# Все тесты (323)
 python -m pytest -q
 
-# Бот + API (229)
+# Бот + API (246)
 python -m pytest docs_project/tests bot/tests -q
 
-# UI (65)
+# UI (77)
 python -m pytest UI/tests -q
 ```
 
-Перед коммитом: `python -m pytest -q` и `python -m compileall bot UI/src`.
+Перед коммитом: `python -m pytest -q` и `python -m compileall bot UI/src shared`.
 
 ## Документация
 
@@ -122,7 +133,7 @@ python -m pytest UI/tests -q
 - `docs_project/UI.md` — UI, роли, виджеты, диалоги, сервисы
 - `docs_project/CHANGELOG.md` — история версий
 - `docs_project/specs/` — активные спеки
-- `docs_project/specs/archives/` — заархивированные спеки (001–062)
+- `docs_project/specs/archives/` — заархивированные спеки (001–065)
 
 ## Требования
 

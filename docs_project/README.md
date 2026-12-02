@@ -50,15 +50,15 @@ urisconsult/
 │   │   ├── dialogs.py          # Вход, пользователи, встречи, заметки, скрепка
 │   │   ├── config.py           # API_SERVER, HR-статусы, форматирование дат
 │   │   └── logging_config.py   # Логирование
-│   └── tests/                  # 65 тестов
+│   └── tests/                  # 77 тестов
 ├── docs_project/
 │   ├── README.md               # Этот файл
 │   ├── BOT.md                  # Документация бота и API
 │   ├── UI.md                   # Документация UI
 │   ├── CHANGELOG.md            # История версий
 │   ├── specs/                  # Активные спеки
-│   ├── specs/archives/         # Заархивированные спеки (001–062)
-│   └── tests/                  # 229 тестов (bot/tests + docs_project/tests)
+│   ├── specs/archives/         # Заархивированные спеки (001–065)
+│   └── tests/                  # 246 тестов (bot/tests + docs_project/tests)
 ├── pyproject.toml
 └── .gitignore
 ```
@@ -81,10 +81,21 @@ urisconsult/
 
 **Запуск:**
 
+```bat
+bot\install_bot.bat
+bot\start_bot.bat
+```
+
+Установщик находит или ставит Python 3.11+, создаёт `bot\.venv`, устанавливает
+зависимости и создаёт `bot\.env` только при отсутствии. Существующий `.env`
+не изменяется — на сервере с готовой конфигурацией обновление безопасно.
+
+Вручную:
+
 ```bash
 cd bot
+.venv\Scripts\activate
 pip install -r requirements.txt
-# Создайте .env с BOT_TOKEN=ваш_токен
 python bot.py
 ```
 
@@ -262,13 +273,13 @@ build_exe.bat
 ## Тесты
 
 ```bash
-# Все тесты (294)
+# Все тесты (323)
 python -m pytest -q
 
-# Бот + API (229)
+# Бот + API (246)
 python -m pytest docs_project/tests bot/tests -q
 
-# UI (65)
+# UI (77)
 python -m pytest UI/tests -q
 ```
 
@@ -292,6 +303,9 @@ ADMIN_PASSWORD=
 - `API_TOKEN` — опциональный bootstrap-токен, заголовок `X-API-Token`
 - `API_PORT` — порт API, по умолчанию `56755`
 - `ADMIN_LOGIN` / `ADMIN_PASSWORD` — админ UI
+
+`bot\install_bot.bat` создаёт `.env` только при отсутствии и никогда не меняет
+существующий файл. `ADMIN_PASSWORD` и `API_TOKEN` — только ASCII.
 
 ## Тестовые данные
 
