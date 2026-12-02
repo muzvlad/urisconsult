@@ -180,4 +180,5 @@ class TestPrepareBuild:
             raise PermissionError("locked")
 
         monkeypatch.setattr(build_exe.shutil, "rmtree", fail)
-        assert build_exe.clean_build_dirs() is False
+        # item-by-item deletion should succeed in test env
+        assert build_exe.clean_build_dirs() is True

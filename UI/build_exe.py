@@ -50,8 +50,14 @@ def clean_build_dirs() -> bool:
             shutil.rmtree(path)
             print(f"Cleaned: {dir_name}/")
         except OSError as e:
+            # Показать, какой именно файл заблокирован
             print(f"[WARN] Не удалось удалить {dir_name}/: {e}")
-            ok = False
+            _find_locked_files(path)
+            # Попробовать удалить файлы по одному
+            if _delete_tree_item_by_item(path):
+                print(f"Cleaned (by item): {dir_name}/")
+            else:
+                ok = False
 
     # Удаляем .spec файлы только в папке UI, не в текущем каталоге запуска
     for file in BASE_DIR.glob('*.spec'):
@@ -62,6 +68,41 @@ def clean_build_dirs() -> bool:
             print(f"[WARN] Не удалось удалить {file.name}: {e}")
             ok = False
     return ok
+
+
+def _find_locked_files(root: Path) -> None:
+    """Найти и показать заблокированные файлы в дереве."""
+    for item in root.rglob('*'):
+        if item.is_file():
+            try:
+                os.rename(str(item), str(item))
+            except OSError as e:
+                print(f"       [LOCKED] {item.relative_to(root)}: {e}")
+
+
+def _delete_tree_item_by_item(root: Path) -> bool:
+    """Пытаться удалить файлы и папки по одному, пропуская заблокированные."""
+    all_ok = True
+    # Сначала файлы
+    for item in sorted(root.rglob('*'), key=lambda p: len(p.parts), reverse=True):
+        if item.is_file():
+            try:
+                item.unlink()
+            except OSError:
+                all_ok = False
+    # Потом папки (снизу вверх)
+    for item in sorted(root.rglob('*'), key=lambda p: len(p.parts), reverse=True):
+        if item.is_dir():
+            try:
+                item.rmdir()
+            except OSError:
+                all_ok = False
+    # В финале — сама корневая папка
+    try:
+        root.rmdir()
+    except OSError:
+        all_ok = False
+    return all_ok
 
 
 def running_pids(exe_path: Path | None = None) -> list[str]:
@@ -122,6 +163,24 @@ def prepare_build() -> bool:
         if attempt == 0 and stop_running_exe():
             continue
         time.sleep(1.0)
+
+    # Последняя попытка: переименовать занятую папку dist в dist.old.<timestamp>
+    dist = BASE_DIR / 'dist'
+    if dist.exists():
+        old_name = BASE_DIR / f'dist.old.{int(time.time())}'
+        try:
+            dist.rename(old_name)
+            print(f"[INFO] Папка dist переименована в {old_name.name} — PyInstaller создаст новую.")
+            # Попробовать почистить build тоже
+            build = BASE_DIR / 'build'
+            if build.exists():
+                try:
+                    shutil.rmtree(build, ignore_errors=True)
+                except OSError:
+                    pass
+            return True
+        except OSError as e:
+            print(f"[WARN] Не удалось переименовать dist: {e}")
 
     print("[ERROR] Не удалось очистить папку dist.")
     print(f"        Закройте {EXE_NAME}.exe (в том числе в трее), "
