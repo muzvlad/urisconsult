@@ -809,17 +809,22 @@ class UsersDialog:
         buttons = tk.Frame(self.window, bg='#f0f0f0', pady=14)
         buttons.pack(fill=tk.X, padx=15)
         
-        btn_style = {'font': (FONT_FAMILY, 10, 'bold'), 'padx': 18, 'pady': 6, 'relief': tk.RAISED, 'bd': 1, 'cursor': 'hand2'}
+        btn_style = {
+            'font': (FONT_FAMILY, 11, 'bold'),
+            'padx': 22, 'pady': 10,
+            'relief': tk.FLAT,
+            'cursor': 'hand2'
+        }
         
         tk.Button(buttons, text="Добавить", command=self._add,
                   bg=self.config.accent_green, fg='white', activebackground='#229954',
-                  activeforeground='white', **btn_style).pack(side=tk.LEFT, padx=(0, 8))
+                  activeforeground='white', **btn_style).pack(side=tk.LEFT, padx=(0, 10))
         tk.Button(buttons, text="Удалить", command=self._delete,
                   bg=self.config.accent_red, fg='white', activebackground='#C0392B',
-                  activeforeground='white', **btn_style).pack(side=tk.LEFT, padx=8)
+                  activeforeground='white', **btn_style).pack(side=tk.LEFT, padx=10)
         tk.Button(buttons, text="Закрыть", command=self.window.destroy,
                   bg=self.config.accent_gray, fg='white', activebackground='#7F8C8D',
-                  activeforeground='white', **btn_style).pack(side=tk.RIGHT, padx=(8, 0))
+                  activeforeground='white', **btn_style).pack(side=tk.RIGHT, padx=(10, 0))
 
     def _load(self) -> None:
         self.listbox.delete(0, tk.END)
