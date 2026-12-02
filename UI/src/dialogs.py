@@ -760,6 +760,11 @@ class UsersDialog:
         self.window.configure(bg='#f0f0f0')
         self.window.transient(parent)
         self.window.grab_set()
+        # Убрать стандартный значок Tk в заголовке
+        try:
+            self.window.iconbitmap('')
+        except Exception:
+            pass
         self.window.after(10, lambda: self._center_window(520, 420))
         self._build_ui()
         self._load()
@@ -822,8 +827,19 @@ class UsersDialog:
         role_names = {'specialist': 'Специалист', 'manager': 'Руководство'}
         for user in self._users:
             role = role_names.get(user.get('role', ''), user.get('role', ''))
+            # created_at из БД в ISO (YYYY-MM-DD HH:MM:SS) -> DD.MM.YYYY HH:MM
+            created_raw = user.get('created_at', '')
+            if created_raw:
+                try:
+                    from datetime import datetime
+                    dt = datetime.fromisoformat(created_raw.replace('Z', '+00:00'))
+                    created_fmt = dt.strftime('%d.%m.%Y %H:%M')
+                except Exception:
+                    created_fmt = created_raw
+            else:
+                created_fmt = ''
             self.listbox.insert(tk.END,
-                                f"{user.get('login', '')} — {role} — {user.get('created_at', '')}")
+                                f"{user.get('login', '')} — {role} — создан: {created_fmt}")
 
     def _add(self) -> None:
         login = self.login_var.get().strip()
