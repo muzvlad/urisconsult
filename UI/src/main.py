@@ -6,6 +6,7 @@ import sys
 import logging
 import threading
 import tkinter as tk
+from contextlib import contextmanager
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 from typing import Optional, List, Dict, Any
@@ -38,6 +39,10 @@ class DBViewerApp:
         self.role = self.user.get('role', 'specialist')
         self.actions = role_actions(self.role)
         self.logout_requested = False
+        # Сессия истекла или была вытеснена новым входом (одна сессия на логин)
+        self.session_expired = False
+        # Защита от двойного клика по кнопкам мутаций
+        self._mutation_busy = False
 
         self._splash_update("Получение конфигурации...")
         self.config = get_config()
@@ -54,6 +59,11 @@ class DBViewerApp:
         self._splash_update("Подключение к API...")
         self.api = api or get_api_client()
         diagnostic_log(f"API клиент инициализирован, роль: {self.role}")
+        # Истечение сессии обрабатывается приложением: возвращаем к окну входа
+        try:
+            self.api.on_unauthorized = self._handle_unauthorized
+        except Exception:
+            diagnostic_log("Не удалось подписаться на on_unauthorized")
 
         # Состояние
         self.search_results: List[Worker] = []
@@ -191,6 +201,70 @@ class DBViewerApp:
             self.api.session_token = ''
             self.logout_requested = True
             self.root.quit()
+
+    def _handle_unauthorized(self, code: int = 401) -> None:
+        """Обработать 401/403 от сервера: вернуть приложение к окну входа.
+
+        Вызывается из произвольного потока (HTTP-запрос может идти в фоне),
+        поэтому работа с Tk выполняется только через root.after.
+        """
+        if self.session_expired:
+            return
+        self.session_expired = True
+        diagnostic_log(f"Сессия недействительна (HTTP {code}) — возврат к окну входа")
+        try:
+            if getattr(self, '_bell_stop', None):
+                self._bell_stop.set()
+        except Exception:
+            pass
+        try:
+            self.root.after(0, self._force_relogin)
+        except Exception:
+            diagnostic_log("Не удалось запланировать возврат к окну входа")
+
+    def _force_relogin(self) -> None:
+        """Показать окно входа: сессия вытеснена входом или истекла."""
+        try:
+            clear_session_token()
+            self.api.session_token = ''
+        except Exception:
+            pass
+        try:
+            show_warning(
+                self.root,
+                "Сессия завершена",
+                "Сессия истекла или была вытеснена входом на другом компьютере.\n"
+                "Политика системы — одна сессия на пользователя.\n"
+                "Войдите заново."
+            )
+        except Exception:
+            pass
+        self.logout_requested = True
+        try:
+            self.root.quit()
+        except Exception:
+            pass
+
+    @contextmanager
+    def _mutation(self):
+        """Защита мутаций от двойного клика.
+
+        Внутри — False, если операция уже выполняется: повторный клик
+        блокируется, чтобы не создать две записи.
+        """
+        if self._mutation_busy:
+            try:
+                show_warning(self.root, "Подождите",
+                             "Операция уже выполняется — дождитесь окончания.")
+            except Exception:
+                pass
+            yield False
+            return
+        self._mutation_busy = True
+        try:
+            yield True
+        finally:
+            self._mutation_busy = False
 
     def _open_hr_attachments(self, worker: Worker, button=None) -> None:
         """Открыть меню скрепки в детальной карточке."""
@@ -1128,7 +1202,10 @@ class DBViewerApp:
                      wraplength=500, justify=tk.LEFT).pack(anchor=tk.W, fill=tk.X, pady=2)
 
         # ── Встречи ──
-        meetings = self.api.get_meetings(worker.id)
+        try:
+            meetings = self.api.get_meetings(worker.id)
+        except Exception:
+            meetings = []
         meetings_frame = tk.Frame(self.scrollable_frame, bg='white', relief=tk.RAISED, borderwidth=1)
         meetings_frame.pack(fill=tk.X, padx=5, pady=5)
 
@@ -1256,11 +1333,11 @@ class DBViewerApp:
                          font=(FONT_FAMILY, 13, 'bold'), bg='white', anchor='w').pack(anchor=tk.W, padx=10, pady=(10, 5))
 
                 for doc in existing_docs:
+                    on_replace = (lambda d=doc: self._replace_document(worker, d)) if self.actions['edit'] else None
                     DocumentViewer(
                         self.scrollable_frame, doc,
                         self.doc_service.open_file,
-                        on_replace=(lambda d=doc: self._replace_document(worker, d)
-                                    if self.actions['edit'] else None),
+                        on_replace=on_replace,
                     ).pack(fill=tk.X, padx=5, pady=3)
 
             if missing_docs:
