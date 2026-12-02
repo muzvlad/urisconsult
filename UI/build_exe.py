@@ -109,8 +109,9 @@ def _who_locks_folder(root: Path) -> list[str]:
 
     # Фоллбек: PowerShell Get-Process + Get-Handle (есть в Windows 10+)
     try:
+        path_escaped = str(root).replace('\\', '\\\\')
         ps_script = f'''
-$path = "{str(root).replace('\\', '\\\\')}"
+$path = "{path_escaped}"
 Get-Process | ForEach-Object {{
     $proc = $_
     try {{
