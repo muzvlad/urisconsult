@@ -106,7 +106,10 @@ def _try_run(root, splash=None):
     _log("Импорт завершён, аутентификация...")
     try:
         api = get_db_service()
+        # root скрыт (withdraw) — деиконифицируем для показа LoginDialog
+        root.deiconify()
         user = restore_session(api, parent=root)
+        root.withdraw()  # снова скроем, splash закроет new_main
     except RuntimeError:
         _log("Вход отменён пользователем")
         return True
