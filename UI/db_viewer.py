@@ -13,21 +13,10 @@ MAX_RETRIES = 2
 
 
 def _log(msg):
-    """Лог в файл для диагностики EXE."""
-    try:
-        paths = [
-            os.path.join(os.path.dirname(os.path.abspath(sys.executable)), 'ui_error.log'),
-            os.path.join(os.path.expanduser('~'), 'ui_error.log'),
-        ]
-        for p in paths:
-            try:
-                with open(p, 'a', encoding='utf-8') as f:
-                    f.write(f"[{time.strftime('%d.%m.%Y %H:%M:%S')}] {msg}\n")
-            except Exception:
-                continue
-            break
-    except Exception:
-        pass
+    """Лог в stderr для диагностики EXE (не создаёт файлы)."""
+    import sys
+    ts = time.strftime('%d.%m.%Y %H:%M:%S')
+    print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
 
 
 _log(f"=== ЗАПУСК {sys.executable} ===")

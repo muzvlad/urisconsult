@@ -127,21 +127,12 @@ def log_debug(message: str, *args, **kwargs) -> None:
 
 
 def diagnostic_log(msg: str) -> None:
-    """Лог в файл для диагностики (до инициализации основного логирования)."""
+    """Лог в консоль для диагностики (до инициализации основного логирования).
+    
+    Не создаёт файлы — только вывод в stderr для отладки.
+    """
     import sys
     from datetime import datetime
     ts = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-    try:
-        paths = [
-            os.path.join(os.path.dirname(os.path.abspath(sys.executable)), 'ui_error.log'),
-            os.path.join(os.path.expanduser('~'), 'ui_error.log'),
-        ]
-        for p in paths:
-            try:
-                with open(p, 'a', encoding='utf-8') as f:
-                    f.write(f"[{ts}] {msg}\n")
-            except Exception:
-                continue
-            break
-    except Exception:
-        pass
+    # Вывод в stderr, не создаём файлы
+    print(f"[{ts}] {msg}", file=sys.stderr, flush=True)

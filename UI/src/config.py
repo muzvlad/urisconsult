@@ -63,7 +63,8 @@ class AppConfig:
 
     # Таймауты
     telegram_timeout: int = 10
-    db_timeout: float = 30.0
+    # Таймаут HTTP-запроса к API (секунды). Загрузка файла — 60 с отдельно.
+    db_timeout: float = 10.0
 
     # Поддерживаемые расширения изображений
     image_extensions: List[str] = field(default_factory=lambda: [
@@ -258,24 +259,11 @@ API_TOKEN = _get_api_token()
 
 
 def _log_config(msg):
-    """Лог конфигурации в файл."""
+    """Лог конфигурации в stderr (не создаёт файлы)."""
     import sys
     from datetime import datetime
     ts = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-    try:
-        paths = [
-            os.path.join(os.path.dirname(os.path.abspath(sys.executable)), 'ui_error.log'),
-            os.path.join(os.path.expanduser('~'), 'ui_error.log'),
-        ]
-        for p in paths:
-            try:
-                with open(p, 'a', encoding='utf-8') as f:
-                    f.write(f"[{ts}] {msg}\n")
-            except Exception:
-                continue
-            break
-    except Exception:
-        pass
+    print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
 
 _log_config(f"API_SERVER={API_SERVER}")
 
