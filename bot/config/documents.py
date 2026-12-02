@@ -17,12 +17,15 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 try:
-    from shared import HR_DOC_TYPES
+    from shared import HR_DOC_TYPES as _SHARED_HR_DOC_TYPES
 except ImportError:  # Сборка EXE без исходников проекта
-    HR_DOC_TYPES = {
+    _SHARED_HR_DOC_TYPES = {
         'ui_labor_contract': 'Трудовой договор',
         'ui_notification': 'Уведомление',
     }
+
+# Копия нужна для изолированного fallback-конфига; источник истины — shared.
+HR_DOC_TYPES = dict(_SHARED_HR_DOC_TYPES)
 
 
 @dataclass(frozen=True)
@@ -192,14 +195,10 @@ DOC_PREFIXES: Dict[str, str] = {
 }
 
 # HR-вложения: только UI, в DOC_FLOWS не входят — бот их не запрашивает.
-HR_DOC_TYPES: Dict[str, str] = {
-    'ui_labor_contract': 'Трудовой договор',
-    'ui_notification': 'Уведомление',
-}
-DOC_PREFIXES.update({
-    'ui_labor_contract': 'ui_contract',
-    'ui_notification': 'ui_notice',
-})
+DOC_PREFIXES.update({doc_type: prefix for doc_type, prefix in (
+    ('ui_labor_contract', 'ui_contract'),
+    ('ui_notification', 'ui_notice'),
+) if doc_type in HR_DOC_TYPES})
 
 # {doc_key: label} — для отображения / БД маппинга
 DOC_LABELS: Dict[str, str] = {

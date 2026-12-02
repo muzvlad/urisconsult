@@ -59,9 +59,7 @@ class DBSaver:
             'created_at': data.get('created_at', db.now_msk().isoformat()),
             'updated_at': db.now_msk().isoformat(),
             'telegram_id': user_id,
-            'status': status,
-            'rejection_reasons': '[]',
-        }
+                    }
         if telegram_username:
             save_data['telegram_username'] = telegram_username
 

@@ -156,10 +156,10 @@ def _valid_meeting_date(value: str) -> bool:
 
 
 def _valid_hr_date(value: str) -> bool:
-    """Проверить HR-дату: дд.мм.гггг или YYYY-MM-DD."""
-    from datetime import datetime
-    if not isinstance(value, str) or not value:
-        return False
+    """????????? HR-????: ??.??.???? ??? YYYY-MM-DD."""
+    from shared import is_valid_hr_date
+
+    return is_valid_hr_date(value)
     for fmt, pattern in (('%d.%m.%Y', r'\d{2}\.\d{2}\.\d{4}'),
                          ('%Y-%m-%d', r'\d{4}-\d{2}-\d{2}')):
         if re.fullmatch(pattern, value):

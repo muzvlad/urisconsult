@@ -73,6 +73,7 @@ class DBViewerApp:
         self._splash_update("Обновление колокольчика...")
         self._refresh_pending_count()
         center_window(self.root, self.config.window_width, self.config.window_height)
+        diagnostic_log("Приложение готово!")
 
     def _splash_update(self, text: str = "") -> None:
         """Обновить splash screen если он есть."""
@@ -82,7 +83,6 @@ class DBViewerApp:
                     self.splash.update()
             except Exception:
                 pass
-        diagnostic_log("Приложение готово!")
 
     def _setup_ui(self) -> None:
         """Построение интерфейса."""
@@ -476,8 +476,14 @@ class DBViewerApp:
                 self.bell.set_count(0)
 
     def _open_notifications(self) -> None:
-        """Открыть окно уведомлений."""
-        NotificationsWindow(
+        """Открыть окно уведомлений или обновить существующее."""
+        win = getattr(self, '_notifications_window', None)
+        if win and win.window.winfo_exists():
+            win.window.lift()
+            win.window.focus_force()
+            win.reload()
+            return
+        self._notifications_window = NotificationsWindow(
             self.root,
             on_refresh=self._refresh_notifications,
             on_accept=self._accept_worker,
@@ -487,9 +493,11 @@ class DBViewerApp:
         )
 
     def _refresh_notifications(self) -> None:
-        """Обновить уведомления после действия."""
+        """Обновить счётчик и открытое окно уведомлений."""
         self._refresh_pending_count()
-        self._open_notifications()  # Переоткрыть с обновленными данными
+        win = getattr(self, '_notifications_window', None)
+        if win and win.window.winfo_exists():
+            win.reload()
 
     def _on_period_change(self, _event=None) -> None:
         preset = self.period_labels.get(self.period_var.get(), "all")
@@ -1267,10 +1275,8 @@ class DBViewerApp:
                              font=(FONT_FAMILY, 9), bg='#fff3cd', fg='#856404', anchor='w'
                              ).pack(anchor=tk.W, padx=20, pady=1)
         except Exception as e:
-            import traceback
-            print(f"DOCS ERROR: {e}")
-            traceback.print_exc()
-            tk.Label(self.scrollable_frame, text=f"Ошибка загрузки документов: {e}",
+            log_exception("Ошибка загрузки документов")
+            tk.Label(self.scrollable_frame, text="Ошибка загрузки документов. Подробности в диагностическом логе.",
                      font=(FONT_FAMILY, 10), bg='white', fg='red').pack(anchor=tk.W, padx=10, pady=5)
 
         # ── Замечания (если отклонена) ──

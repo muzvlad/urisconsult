@@ -180,11 +180,12 @@ class NotificationsWindow:
         self.window.configure(bg='#f0f0f0')
         self.window.transient(parent)
         self.window.grab_set()
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
 
         # Откладываем центрирование чтобы окно не моргало
         self.window.after(10, lambda: self._center_window(900, 600))
         self._build_ui()
-        self._load_data()
+        self.reload()
 
     def _center_window(self, w: int, h: int) -> None:
         self.window.update_idletasks()
@@ -203,7 +204,7 @@ class NotificationsWindow:
                                     font=(FONT_FAMILY, 14, 'bold'), bg='#2c3e50', fg='white')
         self.title_label.pack(side=tk.LEFT, padx=15)
 
-        tk.Button(header, text="Закрыть", command=self.window.destroy,
+        tk.Button(header, text="Закрыть", command=self.close,
                   bg=self.config.accent_red, fg='white', font=(FONT_FAMILY, 10, 'bold'),
                   padx=12, relief=tk.FLAT).pack(side=tk.RIGHT, padx=15)
 
@@ -223,22 +224,38 @@ class NotificationsWindow:
         canvas.bind("<MouseWheel>",
                     lambda e: canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
 
-    def _load_data(self) -> None:
-        """Загрузить pending анкеты."""
+    def reload(self) -> bool:
+        """Перезагрузить список pending анкет без пересоздания окна."""
         try:
             pending = self.api.get_workers(status='pending')
         except ConnectionError:
             messagebox.showerror("Ошибка", "Сервер недоступен", parent=self.window)
-            return
+            return False
+        except Exception as e:
+            log_exception("Ошибка загрузки уведомлений")
+            messagebox.showerror("Ошибка", f"Ошибка загрузки: {e}", parent=self.window)
+            return False
+
+        for child in self.scroll_frame.winfo_children():
+            child.destroy()
         self.title_label.config(text=f"🔔 Новые анкеты ({len(pending)})")
 
         if not pending:
             tk.Label(self.scroll_frame, text="Нет новых анкет",
                      font=(FONT_FAMILY, 12), bg='#f0f0f0', fg='#666').pack(expand=True)
-            return
+            return True
 
         for worker in pending:
             self._create_card(worker)
+        return True
+
+    def close(self) -> None:
+        """Закрыть окно уведомлений."""
+        try:
+            if self.window.winfo_exists():
+                self.window.destroy()
+        except Exception:
+            pass
 
     def _create_card(self, worker: Worker) -> None:
         """Создать карточку анкеты."""
@@ -267,8 +284,9 @@ class NotificationsWindow:
         try:
             if self.api.accept_worker(worker.id):
                 messagebox.showinfo("Готово", f"Анкета #{worker.id} принята!", parent=self.window)
-                self.window.destroy()
                 self.on_refresh()
+                if self.window.winfo_exists():
+                    self.reload()
             else:
                 messagebox.showerror("Ошибка", "Не удалось обновить статус", parent=self.window)
         except ConnectionError:
@@ -285,8 +303,9 @@ class NotificationsWindow:
                                     f"Анкета #{worker.id} отклонена.\n"
                                     f"Клиент получит уведомление в Telegram.",
                                     parent=self.window)
-                self.window.destroy()
                 self.on_refresh()
+                if self.window.winfo_exists():
+                    self.reload()
             else:
                 messagebox.showerror("Ошибка", "Не удалось обновить статус", parent=self.window)
         except ConnectionError:

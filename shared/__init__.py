@@ -33,6 +33,24 @@ HR_DOC_TYPES = {
     "ui_notification": "Уведомление",
 }
 
+
+def is_valid_hr_date(value: str) -> bool:
+    """????????? HR-????: ??.??.???? ??? YYYY-MM-DD."""
+    import re as _re
+    from datetime import datetime
+
+    if not isinstance(value, str) or not value:
+        return False
+    for fmt, pat in (('%d.%m.%Y', r'\d{2}\.\d{2}\.\d{4}'),
+                     ('%Y-%m-%d', r'\d{4}-\d{2}-\d{2}')):
+        if _re.fullmatch(pat, value):
+            try:
+                datetime.strptime(value, fmt)
+                return True
+            except ValueError:
+                return False
+    return False
+
 # Схема таблицы работников
 WORKER_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS {WORKERS_TABLE} (
