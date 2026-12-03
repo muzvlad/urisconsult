@@ -10,7 +10,8 @@ from pathlib import Path
 
 from src.config import (get_config, get_document_config, normalize_citizenship,
                         FONT_FAMILY, format_date, parse_user_date,
-                        HR_STATUS_KEYS, HR_STATUS_LABELS, hr_status_style)
+                        HR_STATUS_KEYS, HR_STATUS_LABELS, hr_status_style,
+                        _icon_path)
 from src.models import Worker
 from src.services import get_hr_doc_types, hr_attachment_entries
 from src.api_client import get_db_service as get_api_client, APIError
@@ -705,9 +706,10 @@ class LoginDialog:
         self.window = tk.Toplevel(parent) if parent else tk.Toplevel()
         self.window.title("Вход в URIS Consult")
         self.window.configure(bg='#f0f0f0')
-        # Убрать стандартный значок Tk (перо Python) в заголовке
+        # Установить нашу иконку вместо стандартного пера Python
         try:
-            self.window.iconbitmap('')
+            ico = _icon_path("icon.ico")
+            self.window.iconbitmap(str(ico))
         except Exception:
             pass
         if parent:
