@@ -705,6 +705,11 @@ class LoginDialog:
         self.window = tk.Toplevel(parent) if parent else tk.Toplevel()
         self.window.title("Вход в URIS Consult")
         self.window.configure(bg='#f0f0f0')
+        # Убрать стандартный значок Tk (перо Python) в заголовке
+        try:
+            self.window.iconbitmap('')
+        except Exception:
+            pass
         if parent:
             self.window.transient(parent)
         self.window.grab_set()
